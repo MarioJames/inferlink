@@ -26,7 +26,7 @@ var update = flag.Bool("update", false, "rewrite testdata/vectors.json")
 type vectors struct {
 	Ticket struct {
 		SeedHex       string `json:"seedHex"`
-		PrivateKeyPEM string `json:"privateKeyPem"` // PKCS#8, what MODEL_TUNNEL_TICKET_PRIVATE_KEY holds
+		PrivateKeyPEM string `json:"privateKeyPem"` // PKCS#8, what INFERLINK_TICKET_PRIVATE_KEY holds
 		PublicKeyPEM  string `json:"publicKeyPem"`  // SPKI
 		Payload       Ticket `json:"payload"`
 		PayloadJSON   string `json:"payloadJson"` // exact bytes: keys in order tid,cid,rid,iat,exp, no spaces
@@ -37,7 +37,7 @@ type vectors struct {
 		ConnectID string `json:"connectId"`
 		Secret    string `json:"secret"`
 		Token     string `json:"token"`
-		KeyHex    string `json:"keyHex"` // what Admin stores
+		KeyHex    string `json:"keyHex"` // what the relay stores
 		CSRBase64 string `json:"csrBase64"`
 		Proof     string `json:"proof"`
 	} `json:"pairing"`
@@ -154,7 +154,7 @@ func TestToken(t *testing.T) {
 	}
 }
 
-// testCA issues tunnel certificates the way Admin does.
+// testCA issues tunnel certificates the way the relay does.
 func testCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tpl := &x509.Certificate{

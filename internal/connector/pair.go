@@ -185,7 +185,7 @@ func pair(ctx context.Context, client *http.Client, server *url.URL, upstream, d
 		var rejected *relayError
 		if errors.As(err, &rejected) && rejected.status == http.StatusUnauthorized &&
 			(rejected.code == proto.ErrPairingInvalid || rejected.code == proto.ErrPairingExpired) {
-			return nil, fmt.Errorf("配对被拒绝 (%s)，请在 Admin 中生成新的连接命令", rejected.code)
+			return nil, fmt.Errorf("配对被拒绝 (%s)，请让管理端生成新的连接命令", rejected.code)
 		}
 		return nil, classifyIssue(err)
 	}

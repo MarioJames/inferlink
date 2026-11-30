@@ -1,14 +1,14 @@
 // Package proto holds the wire contract shared by the relay and the connector:
 // header and path names, error codes, the call ticket, the connect signature,
 // the pairing messages and the tunnel certificate rules. CONTRACT.md is the
-// prose version; the TypeScript callers (platform runtime, Admin) implement the same
-// rules and are checked against testdata/vectors.json.
+// prose version; testdata/vectors.json pins the wire encodings.
 package proto
 
 import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 // ConnectID is the tunnel id: 12 lowercase letters or digits. It is the first
@@ -36,21 +36,10 @@ const (
 	HeaderConnectSignature = "X-Tunnel-Signature" // base64 (std) ECDSA-SHA256 ASN.1 signature, see ConnectMessage
 )
 
-// Relay internal HTTP API (cluster only; Authorization: Bearer <service token>).
-const (
-	PathInternalStatus = "/internal/v1/status" // GET ?id=<cid>&id=<cid>
-	PathInternalRevoke = "/internal/v1/revoke" // POST RevokeRequest
-)
+// PathTunnels is the relay management API collection.
+const PathTunnels = "/v1/tunnels"
 
-// Admin internal endpoints the relay forwards PathPair and PathRenew to
-// (Authorization: Bearer <service token>). Same request and response bodies.
-const (
-	AdminPathPair  = "/api/internal/model-tunnel/pair"
-	AdminPathRenew = "/api/internal/model-tunnel/renew"
-)
-
-// Headers on requests from the platform runtime (or Admin) to the connector, inside the
-// end-to-end TLS session.
+// Headers on the relay-to-connector TLS stream.
 const (
 	HeaderTicket = "X-Tunnel-Ticket" // see Ticket
 	HeaderOffset = "X-Tunnel-Offset" // resume: response body bytes already received
@@ -78,11 +67,11 @@ const (
 	ErrConflict         = "CONFLICT"          // 409: another connector instance holds this connectId
 
 	// Relay, PathPair / PathRenew / internal API.
-	ErrUnauthorized = "UNAUTHORIZED"        // 401: bad service token
+	ErrUnauthorized = "UNAUTHORIZED"        // 401: bad API token
 	ErrBadRequest   = "BAD_REQUEST"         // 400
-	ErrUnavailable  = "SERVICE_UNAVAILABLE" // 502/503: Admin or Redis unreachable
+	ErrUnavailable  = "SERVICE_UNAVAILABLE" // 503: Redis or tunnel unavailable
 
-	// Admin, pairing (returned through the relay).
+	// Pairing and renewal.
 	ErrPairingInvalid = "PAIRING_INVALID" // 401: unknown tunnel, wrong proof
 	ErrPairingExpired = "PAIRING_EXPIRED" // 401: code expired or already used
 	ErrTunnelNotFound = "TUNNEL_NOT_FOUND"
@@ -113,19 +102,35 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(ErrorBody{Error: ErrorDetail{Code: code, Message: message}})
 }
 
-// RevokeRequest is the body of PathInternalRevoke.
-type RevokeRequest struct {
-	ConnectID  string `json:"connectId"`
-	TTLSeconds int    `json:"ttlSeconds"` // how long the relay refuses the id; use the remaining cert lifetime
-}
-
-// StatusResponse is the body of PathInternalStatus.
 type StatusResponse struct {
 	Tunnels map[string]TunnelStatus `json:"tunnels"`
 }
 
 type TunnelStatus struct {
+	Paired      bool   `json:"paired"`
 	Online      bool   `json:"online"`
 	Sessions    int    `json:"sessions"`
 	ConnectedAt string `json:"connectedAt,omitempty"` // RFC 3339, earliest live session
+}
+
+// EndToEndHeaders removes hop-by-hop headers and, for requests, tunnel control headers.
+func EndToEndHeaders(src http.Header, request bool) http.Header {
+	dst := src.Clone()
+	for _, field := range src.Values("Connection") {
+		for _, name := range strings.Split(field, ",") {
+			dst.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+		"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		dst.Del(name)
+	}
+	if request {
+		for name := range dst {
+			if strings.HasPrefix(strings.ToLower(name), "x-tunnel-") {
+				delete(dst, name)
+			}
+		}
+	}
+	return dst
 }

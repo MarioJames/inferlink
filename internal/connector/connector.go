@@ -19,19 +19,19 @@ import (
 )
 
 type Options struct {
-	StateDir          string
-	Server            string
-	Token             string
-	Upstream          string
-	Sessions          int
-	MaxConcurrency    int
-	QueueTimeout      time.Duration
-	ResumeWindow      time.Duration
-	ResumeBuffer      int64
-	ResumeBufferTotal int64
-	CAFile            string
-	UpstreamCAFile    string
-	AllowAdminPaths   bool
+	StateDir             string
+	Server               string
+	Token                string
+	Upstream             string
+	Sessions             int
+	MaxConcurrency       int
+	QueueTimeout         time.Duration
+	ResumeWindow         time.Duration
+	ResumeBuffer         int64
+	ResumeBufferTotal    int64
+	CAFile               string
+	UpstreamCAFile       string
+	AllowManagementPaths bool
 }
 
 func Defaults() Options {

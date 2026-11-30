@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -41,10 +42,10 @@ const (
 )
 
 type testIdentity struct {
-	caPEM string
-	roots *x509.CertPool
-	leaf  tls.Certificate
-	key   *ecdsa.PrivateKey
+	caPEM, caKeyPEM, ticketPEM string
+	roots                      *x509.CertPool
+	leaf                       tls.Certificate
+	key                        *ecdsa.PrivateKey
 }
 
 func makeIdentity(t *testing.T) testIdentity {
@@ -82,24 +83,45 @@ func makeIdentity(t *testing.T) testIdentity {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(issuer)
+	caKeyDER, err := x509.MarshalPKCS8PrivateKey(caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ticket, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketDER, err := x509.MarshalPKCS8PrivateKey(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return testIdentity{
-		caPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})),
-		roots: roots, leaf: tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey},
+		caKeyPEM:  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: caKeyDER})),
+		ticketPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ticketDER})),
+		caPEM:     string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})),
+		roots:     roots, leaf: tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey},
 		key: leafKey,
 	}
 }
 
-func startRelay(t *testing.T, redis *miniredis.Miniredis, identity testIdentity, admin string) *Server {
+func startRelay(t *testing.T, redis *miniredis.Miniredis, identity testIdentity, overrides ...func(*Config)) *Server {
 	t.Helper()
-	if admin == "" {
-		admin = "http://127.0.0.1:1"
-	}
 	addr := "127.0.0.1:0"
-	s, err := Start(Config{
+	cfg := Config{
 		ListenPublic: addr, ListenData: addr, ListenPeer: addr, ListenInternal: addr, PeerAddr: addr,
 		RedisURL: "redis://" + redis.Addr(), Domain: testDomain,
-		CACert: strings.ReplaceAll(identity.caPEM, "\n", "\\n"), ServiceToken: testToken, AdminURL: admin,
-	})
+		CACert: strings.ReplaceAll(identity.caPEM, "\n", "\\n"), CAKey: identity.caKeyPEM,
+		TicketPrivateKey: identity.ticketPEM, APIToken: testToken, ServerURL: "https://connect.test",
+	}
+	for _, override := range overrides {
+		override(&cfg)
+	}
+	leaf, err := x509.ParseCertificate(identity.leaf.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	redis.HSet(tunnelKey(testID), "owner", "test-tenant", "fingerprint", proto.Fingerprint(leaf.RawSubjectPublicKeyInfo))
+	s, err := Start(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +221,7 @@ func waitFor(t *testing.T, condition func() bool) {
 func TestConnectAuthentication(t *testing.T) {
 	redis := miniredis.RunT(t)
 	identity := makeIdentity(t)
-	s := startRelay(t, redis, identity, "")
+	s := startRelay(t, redis, identity)
 	t.Run("wrong CA", func(t *testing.T) {
 		rejected(t, s, connectHeaders(t, makeIdentity(t), testInstance, time.Now().Unix()), 401, proto.ErrCertInvalid)
 	})
@@ -258,8 +280,8 @@ func TestConnectAuthentication(t *testing.T) {
 func TestDifferentInstancesRaceAcrossReplicas(t *testing.T) {
 	redis := miniredis.RunT(t)
 	identity := makeIdentity(t)
-	a := startRelay(t, redis, identity, "")
-	b := startRelay(t, redis, identity, "")
+	a := startRelay(t, redis, identity)
+	b := startRelay(t, redis, identity)
 	type result struct {
 		socket   *websocket.Conn
 		response *http.Response
@@ -329,21 +351,13 @@ func tlsDial(addr, name string, identity testIdentity) (*tls.Conn, error) {
 	})
 }
 
-func requestTunnel(addr string, identity testIdentity) (string, error) {
-	conn, err := tlsDial(addr, testSNI, identity)
+func requestTunnel(addr string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/inference", nil)
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	req, err := http.NewRequest(http.MethodGet, "https://"+testSNI+"/inference", nil)
-	if err != nil {
-		return "", err
-	}
-	if err := req.Write(conn); err != nil {
-		return "", err
-	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), req)
+	req.Host = testSNI
+	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -364,7 +378,7 @@ func expectTunnel(t *testing.T, addr string, identity testIdentity, connector *t
 		}
 		_, _ = io.WriteString(w, reply)
 	})
-	if got, err := requestTunnel(addr, identity); err != nil || got != reply {
+	if got, err := requestTunnel(addr); err != nil || got != reply {
 		t.Fatalf("inference result %q, error %v", got, err)
 	}
 	if err := <-served; err != nil {
@@ -392,12 +406,12 @@ func expectTLSClosed(t *testing.T, addr, name string, identity testIdentity) {
 func TestLocalAndPeerDataPath(t *testing.T) {
 	redis := miniredis.RunT(t)
 	identity := makeIdentity(t)
-	a := startRelay(t, redis, identity, "")
-	b := startRelay(t, redis, identity, "")
+	a := startRelay(t, redis, identity)
+	b := startRelay(t, redis, identity)
 	connector := attach(t, a, identity)
 	expectTunnel(t, a.Addresses().Data, identity, connector, "local inference")
-	expectTLSClosed(t, a.Addresses().Data, "000000000000."+testDomain, identity)
-	expectTLSClosed(t, a.Addresses().Data, testID+".example.test", identity)
+	expectError(t, dataRequest(t, a, "000000000000."+testDomain, "/", nil), 404, proto.ErrTunnelNotFound)
+	expectError(t, dataRequest(t, a, testID+".example.test", "/", nil), 404, proto.ErrTunnelNotFound)
 	expectTunnel(t, b.Addresses().Data, identity, connector, "peer inference")
 	expectTLSClosed(t, b.Addresses().Peer, testSNI, identity)
 	second := attach(t, a, identity)
@@ -423,7 +437,7 @@ func internalRequest(t *testing.T, s *Server, method, path, token, body string) 
 
 func statusFor(t *testing.T, s *Server) proto.TunnelStatus {
 	t.Helper()
-	response := internalRequest(t, s, http.MethodGet, proto.PathInternalStatus+"?id="+testID, testToken, "")
+	response := internalRequest(t, s, http.MethodGet, proto.PathTunnels+"?id="+testID, testToken, "")
 	defer response.Body.Close()
 	var status proto.StatusResponse
 	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
@@ -439,19 +453,19 @@ func statusFor(t *testing.T, s *Server) proto.TunnelStatus {
 func TestStatusAndRevocation(t *testing.T) {
 	redis := miniredis.RunT(t)
 	identity := makeIdentity(t)
-	a := startRelay(t, redis, identity, "")
-	b := startRelay(t, redis, identity, "")
+	a := startRelay(t, redis, identity)
+	b := startRelay(t, redis, identity)
 	connector := attach(t, a, identity)
 	second := attach(t, a, identity)
 	status := statusFor(t, b)
-	if !status.Online || status.Sessions != 1 {
+	if !status.Paired || !status.Online || status.Sessions != 1 {
 		t.Fatalf("expected one online replica, got %+v", status)
 	}
 	if _, err := time.Parse(time.RFC3339, status.ConnectedAt); err != nil {
 		t.Fatal(err)
 	}
-	expectError(t, internalRequest(t, b, http.MethodGet, proto.PathInternalStatus, "bad", ""), 401, proto.ErrUnauthorized)
-	expectError(t, internalRequest(t, b, http.MethodPost, proto.PathInternalRevoke, "bad", ""), 401, proto.ErrUnauthorized)
+	expectError(t, internalRequest(t, b, http.MethodGet, proto.PathTunnels, "bad", ""), 401, proto.ErrUnauthorized)
+	expectError(t, internalRequest(t, b, http.MethodDelete, proto.PathTunnels+"/"+testID, "bad", ""), 401, proto.ErrUnauthorized)
 	connector.close()
 	second.close()
 	waitFor(t, func() bool { return !statusFor(t, b).Online })
@@ -463,10 +477,9 @@ func TestStatusAndRevocation(t *testing.T) {
 	if status := statusFor(t, a); status.Sessions != 2 {
 		t.Fatalf("expected two online replicas, got %+v", status)
 	}
-	response := internalRequest(t, b, http.MethodPost, proto.PathInternalRevoke, testToken,
-		fmt.Sprintf(`{"connectId":%q,"ttlSeconds":2592000}`, testID))
+	response := internalRequest(t, b, http.MethodDelete, proto.PathTunnels+"/"+testID, testToken, "")
 	_ = response.Body.Close()
-	if response.StatusCode != 204 || redis.TTL(revokedKey(testID)) != 30*24*time.Hour {
+	if response.StatusCode != 204 || redis.TTL(revokedKey(testID)) != 0 || !redis.Exists(revokedKey(testID)) {
 		t.Fatalf("revoke response %d, TTL %s", response.StatusCode, redis.TTL(revokedKey(testID)))
 	}
 	deadline := time.After(2 * time.Second)
@@ -484,8 +497,8 @@ func TestStatusAndRevocation(t *testing.T) {
 func TestDrain(t *testing.T) {
 	redis := miniredis.RunT(t)
 	identity := makeIdentity(t)
-	a := startRelay(t, redis, identity, "")
-	b := startRelay(t, redis, identity, "")
+	a := startRelay(t, redis, identity)
+	b := startRelay(t, redis, identity)
 	connector := attach(t, a, identity)
 	remote := attach(t, b, identity)
 	handlerStarted := make(chan struct{})
@@ -500,7 +513,7 @@ func TestDrain(t *testing.T) {
 	})
 	clientDone := make(chan error, 1)
 	go func() {
-		body, err := requestTunnel(a.Addresses().Data, identity)
+		body, err := requestTunnel(a.Addresses().Data)
 		if err == nil && body != "finished" {
 			err = fmt.Errorf("unexpected body %q", body)
 		}
@@ -552,50 +565,4 @@ func TestDrain(t *testing.T) {
 	if err := <-drained; err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestPairAndRenewForwarding(t *testing.T) {
-	redis := miniredis.RunT(t)
-	identity := makeIdentity(t)
-	sent := " { \"opaque\" : \"request\" }\n"
-	reply := []byte{0, '\n', 255, 123}
-	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil || string(body) != sent || r.Method != http.MethodPost ||
-			r.Header.Get("Authorization") != "Bearer "+testToken || r.Header.Get("Content-Type") != "application/json" {
-			t.Error("Admin received incorrect method, body or authorization headers")
-		}
-		switch r.URL.Path {
-		case proto.AdminPathPair:
-			w.WriteHeader(http.StatusUnprocessableEntity)
-		case proto.AdminPathRenew:
-			w.WriteHeader(http.StatusCreated)
-		default:
-			t.Errorf("unexpected Admin path %q", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-		_, _ = w.Write(reply)
-	}))
-	defer admin.Close()
-	s := startRelay(t, redis, identity, admin.URL)
-	post := func(path, body string) *http.Response {
-		t.Helper()
-		client := &http.Client{Timeout: 2 * time.Second}
-		response, err := client.Post("http://"+s.Addresses().Public+path, "application/json", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response
-	}
-	for path, status := range map[string]int{proto.PathPair: 422, proto.PathRenew: 201} {
-		response := post(path, sent)
-		body, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil || string(body) != string(reply) || response.StatusCode != status {
-			t.Fatalf("forward %s returned %d and %q (%v)", path, response.StatusCode, body, err)
-		}
-	}
-	expectError(t, post(proto.PathPair, strings.Repeat("x", maxBody+1)), 400, proto.ErrBadRequest)
-	admin.Close()
-	expectError(t, post(proto.PathPair, sent), 502, proto.ErrUnavailable)
 }

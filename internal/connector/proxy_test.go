@@ -98,10 +98,10 @@ func TestProxyHeadersAndTicket(t *testing.T) {
 	}
 }
 
-func TestProxyBlocksAdminPaths(t *testing.T) {
+func TestProxyBlocksManagementPaths(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		options := Defaults()
-		options.AllowAdminPaths = allow
+		options.AllowManagementPaths = allow
 		p, key := proxyFixture(t, options, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
@@ -333,5 +333,27 @@ func waitForResponse(t *testing.T, store *resumeStore, rid string, ready func(*r
 			t.Fatal("response did not reach expected state")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// A disconnect can lose bytes already written on the connector's socket.
+func TestCompletedResponseCanResumeFromBeforeLastWrite(t *testing.T) {
+	p, key := proxyFixture(t, Defaults(), func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "prefix and tail")
+	})
+	server := httptest.NewServer(p)
+	defer server.Close()
+	ticket := ticketFor(t, key, testTenant, "stream")
+	resp := httpRequest(t, server.Client(), server.URL+"/stream", "GET", ticket, "")
+	_, err := io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed := httpRequest(t, server.Client(), server.URL+proto.PathResume, "GET", ticket, "6")
+	defer resumed.Body.Close()
+	tail, err := io.ReadAll(resumed.Body)
+	if err != nil || resumed.StatusCode != 200 || string(tail) != " and tail" {
+		t.Fatalf("resume HTTP %d, body %q, error %v", resumed.StatusCode, tail, err)
 	}
 }

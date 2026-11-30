@@ -247,8 +247,8 @@ func TestPairingFailureExitCodes(t *testing.T) {
 		if ExitCode(err) != test.exit {
 			t.Errorf("%s exit = %d, error %v", test.wireCode, ExitCode(err), err)
 		}
-		if test.status == 401 && !strings.Contains(err.Error(), "Admin") {
-			t.Errorf("pairing rejection should direct user to Admin, got %v", err)
+		if test.status == 401 && !strings.Contains(err.Error(), "管理端") {
+			t.Errorf("pairing rejection should direct user to the management client, got %v", err)
 		}
 	}
 }

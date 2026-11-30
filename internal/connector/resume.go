@@ -151,7 +151,8 @@ func (s *resumeStore) next(a *attachment, ctx context.Context) (data []byte, don
 			s.mu.Unlock()
 			return data, false, false
 		case e.complete:
-			s.remove(e)
+			// A successful local write does not mean the relay received the
+			// terminal chunk. detach keeps the response available on reattach.
 			s.mu.Unlock()
 			return nil, true, false
 		default:

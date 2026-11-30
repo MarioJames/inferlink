@@ -1,4 +1,4 @@
-// Package relay authenticates connector sessions and routes opaque TLS streams.
+// Package relay authenticates connector sessions and serves HTTP data and management endpoints.
 package relay
 
 import (
@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,10 +24,11 @@ import (
 )
 
 type Config struct {
-	ListenPublic, ListenData, ListenPeer, ListenInternal       string
-	PeerAddr, RedisURL, Domain, CACert, ServiceToken, AdminURL string
-	TLSCert, TLSKey                                            string
-	Logger                                                     *slog.Logger
+	ListenPublic, ListenData, ListenPeer, ListenInternal        string
+	PeerAddr, RedisURL, Domain, CACert, CAKey, TicketPrivateKey string
+	APIToken, ServerURL, AllowedCallerCIDRs, TrustedProxyHeader string
+	TLSCert, TLSKey, BaseURLPort                                string
+	Logger                                                      *slog.Logger
 }
 
 type Addresses struct {
@@ -45,21 +47,25 @@ func (session *connectorSession) close() {
 }
 
 type tunnelSessions struct {
-	instance string
-	sessions []*connectorSession
-	next     int
+	instance, fingerprint string
+	sessions              []*connectorSession
+	next                  int
 }
 
 type Server struct {
 	addresses                                  Addresses
-	peerAddr, domain, token, adminURL          string
+	peerAddr, domain, token, serverURL         string
+	baseURLSuffix                              string
+	issuer                                     *certificateIssuer
+	callerNetworks                             []netip.Prefix
+	trustedProxyHeader                         string
 	roots                                      *x509.CertPool
 	redis                                      *redis.Client
-	admin                                      *http.Client
+	tunnelTransport                            *http.Transport
 	log                                        *slog.Logger
 	ctx                                        context.Context
 	cancel                                     context.CancelFunc
-	public, internal                           *http.Server
+	public, data, internal                     *http.Server
 	publicListener, dataListener, peerListener net.Listener
 	// Workers added after Start hold mu and check that Close has not started.
 	workers    sync.WaitGroup
@@ -79,19 +85,31 @@ const redisTimeout = 3 * time.Second
 
 // Start binds the four listeners and subscribes to revocations before serving.
 func Start(config Config) (*Server, error) {
+	issuer, err := loadIssuer(config)
+	if err != nil {
+		return nil, err
+	}
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM([]byte(strings.ReplaceAll(config.CACert, `\n`, "\n"))) {
-		return nil, errors.New("invalid relay CA certificate")
+	roots.AddCert(issuer.ca)
+	serverURL, err := url.Parse(config.ServerURL)
+	if err != nil || (serverURL.Scheme != "http" && serverURL.Scheme != "https") ||
+		serverURL.Hostname() == "" || serverURL.User != nil || serverURL.RawQuery != "" || serverURL.Fragment != "" {
+		return nil, errors.New("invalid connector server URL")
 	}
-	admin, err := url.Parse(config.AdminURL)
-	if err != nil || (admin.Scheme != "http" && admin.Scheme != "https") || admin.Host == "" ||
-		admin.User != nil || admin.RawQuery != "" || admin.Fragment != "" {
-		return nil, errors.New("invalid Admin URL")
+	networks, err := parseCallerNetworks(config.AllowedCallerCIDRs)
+	if err != nil {
+		return nil, err
 	}
+	switch config.TrustedProxyHeader {
+	case "", "X-Forwarded-For", "X-Real-IP":
+	default:
+		return nil, errors.New("trusted proxy header must be X-Forwarded-For or X-Real-IP")
+	}
+	config.Domain = strings.ToLower(config.Domain)
 	peerHost, peerPort, err := net.SplitHostPort(config.PeerAddr)
 	_, portErr := strconv.ParseUint(peerPort, 10, 16)
-	if err != nil || peerHost == "" || portErr != nil || config.Domain == "" || config.ServiceToken == "" {
-		return nil, errors.New("peer address, tunnel domain and service token are required")
+	if err != nil || peerHost == "" || portErr != nil || config.Domain == "" || config.APIToken == "" {
+		return nil, errors.New("peer address, tunnel domain and API token are required")
 	}
 	options, err := redis.ParseURL(config.RedisURL)
 	if err != nil {
@@ -143,16 +161,12 @@ func Start(config Config) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DisableCompression = true
-	transport.Proxy = nil
 	s := &Server{
 		addresses: Addresses{listeners[0].Addr().String(), listeners[1].Addr().String(), listeners[2].Addr().String(), listeners[3].Addr().String()},
-		peerAddr:  config.PeerAddr, domain: config.Domain, token: config.ServiceToken,
-		adminURL: strings.TrimRight(config.AdminURL, "/"), admin: &http.Client{
-			Transport: transport, Timeout: 15 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		peerAddr:  config.PeerAddr, domain: config.Domain, token: config.APIToken,
+		serverURL: strings.TrimRight(config.ServerURL, "/"), issuer: issuer,
+		baseURLSuffix:  baseURLSuffix(config.Domain, config.BaseURLPort),
+		callerNetworks: networks, trustedProxyHeader: config.TrustedProxyHeader,
 		roots: roots, redis: client, log: logger, ctx: ctx, cancel: cancel,
 		publicListener: listeners[0], dataListener: listeners[1], peerListener: listeners[2],
 		goAwayDone: make(chan struct{}), idle: make(chan struct{}),
@@ -161,14 +175,19 @@ func Start(config Config) (*Server, error) {
 	close(s.idle)
 	s.public = &http.Server{Handler: s.publicHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second}
 	s.internal = &http.Server{Handler: s.internalHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second}
-	public := s.publicListener
+	s.tunnelTransport = &http.Transport{
+		DisableCompression: true, DisableKeepAlives: true, DialTLSContext: s.dialTunnel,
+	}
+	s.data = &http.Server{Handler: http.HandlerFunc(s.handleData), ReadHeaderTimeout: 5 * time.Second}
+	public, data := s.publicListener, s.dataListener
 	if tlsConfig != nil {
 		public = tls.NewListener(public, tlsConfig)
+		data = tls.NewListener(data, tlsConfig)
 	}
 	s.workers.Go(func() { s.serveHTTP(s.public, public, "public") })
 	s.workers.Go(func() { s.serveHTTP(s.internal, listeners[3], "internal") })
-	s.workers.Go(func() { s.serveData(s.dataListener, false) })
-	s.workers.Go(func() { s.serveData(s.peerListener, true) })
+	s.workers.Go(func() { s.serveHTTP(s.data, data, "data") })
+	s.workers.Go(func() { s.servePeer() })
 	s.workers.Go(func() { s.maintainRegistry(sub) })
 	return s, nil
 }
@@ -261,13 +280,21 @@ func (s *Server) Close() {
 		s.cancel()
 		_ = s.public.Close()
 		_ = s.internal.Close()
-		_ = s.dataListener.Close()
+		_ = s.data.Close()
 		_ = s.peerListener.Close()
 		for _, session := range sessions {
 			session.close()
 		}
 		s.workers.Wait()
-		s.admin.CloseIdleConnections()
 		_ = s.redis.Close()
 	})
+}
+
+// baseURLSuffix is what follows the connectId in a tunnel's base URL. Callers
+// reach the data listener on 443 unless the deployment publishes another port.
+func baseURLSuffix(domain, port string) string {
+	if port == "" || port == "443" {
+		return "." + domain
+	}
+	return "." + net.JoinHostPort(domain, port)
 }
