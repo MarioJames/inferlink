@@ -55,12 +55,12 @@ func peekClientHello(conn net.Conn) (string, []byte) {
 	return serverName, recorder.Bytes()
 }
 
-func (s *Server) serveData(listener net.Listener, peerOnly bool) {
+func (s *Server) servePeer() {
 	for {
-		conn, err := listener.Accept()
+		conn, err := s.peerListener.Accept()
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				s.log.Error("TCP listener stopped", "peer", peerOnly)
+				s.log.Error("peer listener stopped")
 			}
 			return
 		}
@@ -78,39 +78,29 @@ func (s *Server) serveData(listener net.Listener, peerOnly bool) {
 				delete(s.connections, conn)
 				s.mu.Unlock()
 			}()
-			s.route(conn, peerOnly)
+			s.routePeer(conn)
 		})
 		s.mu.Unlock()
 	}
 }
 
-func (s *Server) route(conn net.Conn, peerOnly bool) {
+func (s *Server) routePeer(conn net.Conn) {
 	name, hello := peekClientHello(conn)
 	id, found := strings.CutSuffix(name, "."+s.domain)
 	if !found || !proto.ConnectIDPattern.MatchString(id) {
 		return
 	}
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
+	if !s.beginTransfer() {
 		return
 	}
-	if s.active == 0 {
-		s.idle = make(chan struct{})
+	defer s.endTransfer()
+	ctx, cancel := context.WithTimeout(s.ctx, redisTimeout)
+	_, fingerprint, revoked, err := s.tunnelIdentity(ctx, id)
+	cancel()
+	if err != nil || revoked || fingerprint == "" {
+		return
 	}
-	s.active++
-	draining := s.draining
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.active--
-		if s.active == 0 {
-			close(s.idle)
-		}
-		s.mu.Unlock()
-	}()
-
-	target := s.target(id, peerOnly, draining)
+	target := s.openLocal(id)
 	if target == nil {
 		return
 	}
@@ -123,17 +113,39 @@ func (s *Server) route(conn net.Conn, peerOnly bool) {
 	}
 }
 
-func (s *Server) target(id string, peerOnly, draining bool) net.Conn {
-	if peerOnly {
-		return s.openLocal(id)
+func (s *Server) beginTransfer() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return false
 	}
+	if s.active == 0 {
+		s.idle = make(chan struct{})
+	}
+	s.active++
+	return true
+}
+
+func (s *Server) endTransfer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.active--
+	if s.active == 0 {
+		close(s.idle)
+	}
+}
+
+func (s *Server) target(ctx context.Context, id string) net.Conn {
+	s.mu.Lock()
+	draining := s.draining
+	s.mu.Unlock()
 	if !draining {
 		if stream := s.openLocal(id); stream != nil {
 			return stream
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(s.ctx, peerDialTimeout)
+	ctx, cancel := context.WithTimeout(ctx, peerDialTimeout)
 	defer cancel()
 	replicas, err := s.liveReplicas(ctx, id)
 	if err != nil {

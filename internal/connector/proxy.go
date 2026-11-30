@@ -56,7 +56,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := appendPath(p.connector.upstream, r.URL.Path, r.URL.EscapedPath())
-	if !p.connector.options.AllowAdminPaths && (blockedPath(r.URL.Path) || blockedPath(target.Path)) {
+	if !p.connector.options.AllowManagementPaths && (blockedPath(r.URL.Path) || blockedPath(target.Path)) {
 		proto.WriteError(w, http.StatusForbidden, proto.ErrPathBlocked, "禁止访问上游管理路径")
 		return
 	}
@@ -77,6 +77,12 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.responses.detach(entry)
+	if r.Context().Err() != nil {
+		p.responses.discard(entry.entry)
+		p.responses.active.Done()
+		<-p.gate
+		return
+	}
 
 	if target.RawQuery != "" && r.URL.RawQuery != "" {
 		target.RawQuery += "&" + r.URL.RawQuery
@@ -87,7 +93,10 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	out := r.Clone(ctx)
 	out.URL, out.Host, out.RequestURI = target, target.Host, ""
-	out.Header = endToEndHeaders(r.Header, true)
+	out.Header = proto.EndToEndHeaders(r.Header, true)
+	if _, exists := out.Header["User-Agent"]; !exists {
+		out.Header["User-Agent"] = nil
+	}
 	out.TransferEncoding, out.Trailer, out.Close = nil, nil, false
 
 	resp, err := p.connector.transport.RoundTrip(out)
@@ -100,7 +109,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The producer owns the concurrency slot for the entire upstream request.
 	go p.readBody(entry.entry, resp.Body)
-	for key, values := range endToEndHeaders(resp.Header, false) {
+	for key, values := range proto.EndToEndHeaders(resp.Header, false) {
 		w.Header()[key] = values
 	}
 	w.Header().Set(proto.HeaderResumable, "1")
@@ -198,29 +207,4 @@ func blockedPath(raw string) bool {
 	}
 	return strings.HasPrefix(raw, "/api/blobs/") || strings.HasPrefix(raw, "/update_weights") ||
 		strings.HasPrefix(value, "/api/blobs/") || strings.HasPrefix(value, "/update_weights")
-}
-
-func endToEndHeaders(src http.Header, request bool) http.Header {
-	dst := src.Clone()
-	for _, field := range src.Values("Connection") {
-		for _, name := range strings.Split(field, ",") {
-			dst.Del(strings.TrimSpace(name))
-		}
-	}
-	for _, name := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
-		"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
-		dst.Del(name)
-	}
-	if request {
-		for name := range dst {
-			if strings.HasPrefix(strings.ToLower(name), "x-tunnel-") {
-				delete(dst, name)
-			}
-		}
-		// A nil value preserves the absence of a caller User-Agent on the wire.
-		if _, exists := dst["User-Agent"]; !exists {
-			dst["User-Agent"] = nil
-		}
-	}
-	return dst
 }

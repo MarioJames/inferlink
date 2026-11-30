@@ -10,12 +10,12 @@ import (
 )
 
 const (
-	revokeChannel = "mt:revoke"
+	revokeChannel = "il:revoke"
 	staleSeconds  = 30
 )
 
-func connKey(id string) string    { return "mt:conn:" + id }
-func revokedKey(id string) string { return "mt:revoked:" + id }
+func connKey(id string) string    { return "il:conn:" + id }
+func revokedKey(id string) string { return "il:revoked:" + id }
 
 type registryResult int
 
@@ -23,12 +23,14 @@ const (
 	registryOK registryResult = iota
 	registryRevoked
 	registryConflict
+	registryInvalid
 )
 
 // Check revocation and conflict in the same Redis operation that reserves the
 // field. Otherwise two simultaneous upgrades could admit different instances.
 var claimField = redis.NewScript(`
 if redis.call("EXISTS", KEYS[2]) == 1 then return 1 end
+if redis.call("HGET", KEYS[3], "fingerprint") ~= ARGV[7] then return 3 end
 if ARGV[6] ~= "" and ARGV[6] ~= ARGV[2] then return 2 end
 local values = redis.call("HVALS", KEYS[1])
 local cutoff = tonumber(ARGV[4]) - tonumber(ARGV[5])
@@ -51,9 +53,9 @@ end
 return 0
 `)
 
-func (s *Server) claim(ctx context.Context, id, instance string, connectedAt int64, localInstance string) (registryResult, error) {
-	result, err := claimField.Run(ctx, s.redis, []string{connKey(id), revokedKey(id)},
-		s.peerAddr, instance, connectedAt, time.Now().Unix(), staleSeconds, localInstance).Int()
+func (s *Server) claim(ctx context.Context, id, instance string, connectedAt int64, localInstance, fingerprint string) (registryResult, error) {
+	result, err := claimField.Run(ctx, s.redis, []string{connKey(id), revokedKey(id), tunnelKey(id)},
+		s.peerAddr, instance, connectedAt, time.Now().Unix(), staleSeconds, localInstance, fingerprint).Int()
 	return registryResult(result), err
 }
 
@@ -84,6 +86,10 @@ func (s *Server) liveReplicas(ctx context.Context, id string) (map[string]int64,
 	if err != nil {
 		return nil, err
 	}
+	return liveFields(fields), nil
+}
+
+func liveFields(fields map[string]string) map[string]int64 {
 	cutoff := time.Now().Unix() - staleSeconds
 	live := make(map[string]int64, len(fields))
 	for peer, value := range fields {
@@ -97,7 +103,7 @@ func (s *Server) liveReplicas(ctx context.Context, id string) (map[string]int64,
 			live[peer] = connected
 		}
 	}
-	return live, nil
+	return live
 }
 
 func (s *Server) maintainRegistry(sub *redis.PubSub) {
@@ -161,7 +167,7 @@ func (s *Server) refreshRegistry() {
 			}
 			continue
 		}
-		result, err := s.claim(ctx, id, group.instance, group.sessions[0].connectedAt, group.instance)
+		result, err := s.claim(ctx, id, group.instance, group.sessions[0].connectedAt, group.instance, group.fingerprint)
 		if err != nil {
 			s.log.Warn("could not refresh registry", "connectId", id)
 			continue
@@ -199,7 +205,7 @@ func (s *Server) forgetSession(id string, session *connectorSession) {
 			delete(s.tunnels, id)
 			s.remove(ctx, id, group.instance)
 		} else if index == 0 && !s.draining && !s.stopped {
-			if _, err := s.claim(ctx, id, group.instance, group.sessions[0].connectedAt, group.instance); err != nil {
+			if _, err := s.claim(ctx, id, group.instance, group.sessions[0].connectedAt, group.instance, group.fingerprint); err != nil {
 				s.log.Warn("could not update registry field", "connectId", id)
 			}
 		}

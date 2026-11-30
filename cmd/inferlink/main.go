@@ -63,7 +63,7 @@ func command(ctx context.Context, args []string, out, errOut io.Writer) int {
 	flags.StringVar(&options.StateDir, "state-dir", dir, "连接器状态目录")
 	if subcommand == "connect" {
 		flags.StringVar(&options.Server, "server", "", "中继服务器 URL（必填）")
-		flags.StringVar(&options.Token, "token", "", "Admin 配对码（必填）")
+		flags.StringVar(&options.Token, "token", "", "配对码（必填）")
 		flags.StringVar(&options.Upstream, "upstream", "", "上游 URL（必填）")
 	}
 	if subcommand == "connect" || subcommand == "run" {
@@ -75,7 +75,7 @@ func command(ctx context.Context, args []string, out, errOut io.Writer) int {
 		flags.Var(byteSize{&options.ResumeBufferTotal}, "resume-buffer-total", "所有请求的续传缓冲上限")
 		flags.StringVar(&options.CAFile, "ca-file", "", "中继 TLS 的额外根证书文件")
 		flags.StringVar(&options.UpstreamCAFile, "upstream-ca-file", "", "HTTPS 上游的根证书文件")
-		flags.BoolVar(&options.AllowAdminPaths, "allow-admin-paths", false, "允许访问上游管理路径")
+		flags.BoolVar(&options.AllowManagementPaths, "allow-admin-paths", false, "允许访问上游管理路径")
 	}
 
 	// The flag package writes help to its error stream by default.

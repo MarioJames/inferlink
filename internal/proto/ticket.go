@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Ticket authorizes one call from the platform runtime or Admin to one connector. It is
+// Ticket authorizes one call from the relay to one connector. It is
 // sent in HeaderTicket as
 //
 //	v1.<base64url(payload JSON)>.<base64url(ed25519 signature)>
@@ -37,8 +37,7 @@ const (
 
 var b64url = base64.RawURLEncoding
 
-// SignTicket encodes and signs t. Used by tests, devtools and the TypeScript
-// vectors; production signers live in the platform runtime and Admin.
+// SignTicket encodes and signs a relay ticket.
 func SignTicket(t Ticket, key ed25519.PrivateKey) (string, error) {
 	payload, err := json.Marshal(t)
 	if err != nil {

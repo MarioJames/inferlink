@@ -1,19 +1,65 @@
 # inferlink
 
-Connects inference services inside a private network (vLLM, Ollama, SGLang, any
-OpenAI-compatible server) to a platform in the cloud, without opening any inbound
-port. The connector dials out; TLS is end to end between the platform and the
-connector, so the relay only sees the hostname and ciphertext.
+A transparent gateway to inference services inside a private network, with
+end-to-end encryption and resumable responses. The connector dials out, so the
+private network opens no inbound port.
 
-| Binary | Runs in | Role |
-|---|---|---|
-| `inferlink` | customer network | Pairs once, keeps outbound sessions, terminates TLS, verifies call tickets, forwards to one upstream, buffers responses for resume. |
-| `inferlink-relay` | platform cluster | Accepts connector sessions and routes callers' TLS streams to them by SNI. Stateless apart from a Redis registry. |
-| `inferlink-keygen` | operator | Generates the platform CA, the ticket signing key and the relay service token. |
+Callers send ordinary HTTPS requests to a tunnel's base URL. The gateway
+forwards method, path, headers and body unchanged and never interprets them, so
+it works the same whatever API the upstream speaks: OpenAI, Anthropic, Google
+AI or anything else over HTTP. Credentials stay the upstream's own; a caller
+passes whatever key the upstream expects.
+
+| Program | Runs in | Role |
+| --- | --- | --- |
+| `inferlink-relay` | Relay network | The gateway: accepts caller requests and connector sessions, encrypts each request end to end to the connector, resumes interrupted responses, and manages pairing and certificates. |
+| `inferlink` | Private network | Opens outbound sessions and proxies requests to one inference server. |
+
+## Get started
+
+Build the two programs and the deployment key generator.
 
 ```sh
 go build -o bin/ ./cmd/...
-inferlink connect --server https://connect.example.com --token <pairing code> --upstream http://127.0.0.1:8000
+umask 077
+bin/inferlink-keygen > inferlink.env
 ```
 
-The wire contract shared with the platform-side callers is in [CONTRACT.md](CONTRACT.md).
+Load the generated environment into the relay, set the Redis URL, domain,
+connector URL and advertised peer address, then start `bin/inferlink-relay`.
+Expose the connector and data listeners through HTTPS ingress or configure the
+relay's TLS certificate and key files. Point wildcard DNS for your domain at
+the data listener.
+
+Create a tunnel through the internal management API.
+
+```sh
+curl -fsS http://127.0.0.1:9080/v1/tunnels \
+  -H "Authorization: Bearer $INFERLINK_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"owner":"example"}'
+```
+
+Use the returned `serverUrl` and `token` to pair a connector.
+
+```sh
+inferlink connect --server "$serverUrl" --token "$token" --upstream http://127.0.0.1:8000
+```
+
+Send requests to the returned `baseURL` exactly as you would send them to the
+upstream itself; any path, method and headers pass through. For example,
+against an OpenAI-compatible upstream:
+
+```sh
+curl -fsS "$baseURL/v1/models" -H "Authorization: Bearer $UPSTREAM_API_KEY"
+```
+
+Between the relay and the connector every request travels inside a TLS session
+that terminates in the connector, so relay replicas and the public network in
+between carry only ciphertext. Responses are streamed as bytes; when the
+connector reconnects mid-response the relay resumes from the last delivered
+byte, whatever the response format. Configure an optional source CIDR allowlist on the data listener and
+select a trusted proxy header if your ingress supplies the source address.
+
+See [CONTRACT.md](CONTRACT.md) for the deployment configuration, management API,
+Redis keys and wire protocol.

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Pairing code, shown in Admin's command as --token:
+// Pairing code, passed to the connector as --token:
 //
 //	tw1.<base64url(tenantId)>.<connectId>.<secret>
 //
@@ -17,7 +17,7 @@ import (
 //
 //	proof = base64(std) HMAC-SHA256(key = SHA-256(ASCII secret), msg = CSR DER)
 //
-// Admin stores only hex(SHA-256(ASCII secret)) with an expiry (30 minutes),
+// The relay stores only hex(SHA-256(ASCII secret)) with an expiry (30 minutes),
 // clears it after one successful pairing, and recomputes the HMAC.
 const TokenPrefix = "tw1"
 
@@ -45,7 +45,7 @@ func ParseToken(raw string) (PairingToken, error) {
 	return PairingToken{TenantID: string(tenant), ConnectID: parts[2], Secret: parts[3]}, nil
 }
 
-// PairingKey is SHA-256(ASCII secret): the HMAC key, and what Admin stores (hex).
+// PairingKey is SHA-256(ASCII secret): the HMAC key, and what The relay stores (hex).
 func PairingKey(secret string) []byte {
 	sum := sha256.Sum256([]byte(secret))
 	return sum[:]
@@ -58,7 +58,7 @@ func PairingProof(secret string, csrDER []byte) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// PairRequest: connector → relay PathPair → Admin AdminPathPair.
+// PairRequest: connector → relay PathPair.
 type PairRequest struct {
 	TenantID  string `json:"tenantId"`
 	ConnectID string `json:"connectId"`
@@ -66,7 +66,7 @@ type PairRequest struct {
 	Proof     string `json:"proof"` // PairingProof
 }
 
-// RenewRequest: connector → relay PathRenew → Admin AdminPathRenew.
+// RenewRequest: connector → relay PathRenew.
 type RenewRequest struct {
 	Certificate string `json:"certificate"` // base64 (std) DER of the current leaf
 	CSR         string `json:"csr"`         // base64 (std) PKCS#10 DER, same key as the current leaf
@@ -77,8 +77,8 @@ type RenewRequest struct {
 // IssueResponse answers both PairRequest and RenewRequest.
 type IssueResponse struct {
 	Certificate     string `json:"certificate"`     // PEM leaf
-	CACertificate   string `json:"caCertificate"`   // PEM platform CA
+	CACertificate   string `json:"caCertificate"`   // PEM tunnel CA
 	TicketPublicKey string `json:"ticketPublicKey"` // PEM SPKI Ed25519, verifies Ticket
-	Domain          string `json:"domain"`          // "<connectId>.<MODEL_TUNNEL_DOMAIN>"
+	Domain          string `json:"domain"`          // "<connectId>.<INFERLINK_DOMAIN>"
 	Fingerprint     string `json:"fingerprint"`     // Fingerprint of the key
 }

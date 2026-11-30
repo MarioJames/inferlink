@@ -3,13 +3,15 @@ package relay
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
-	"io"
-	"math"
+	"encoding/hex"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,16 +30,18 @@ func (s *Server) publicHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+proto.PathHealth, health)
 	mux.HandleFunc("GET "+proto.PathConnect, s.connect)
-	mux.HandleFunc("POST "+proto.PathPair, s.forward(proto.AdminPathPair))
-	mux.HandleFunc("POST "+proto.PathRenew, s.forward(proto.AdminPathRenew))
+	mux.HandleFunc("POST "+proto.PathPair, s.pair)
+	mux.HandleFunc("POST "+proto.PathRenew, s.renew)
 	return mux
 }
 
 func (s *Server) internalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+proto.PathHealth, health)
-	mux.HandleFunc("GET "+proto.PathInternalStatus, s.authorize(s.status))
-	mux.HandleFunc("POST "+proto.PathInternalRevoke, s.authorize(s.revoke))
+	mux.HandleFunc("POST "+proto.PathTunnels, s.authorize(s.createTunnel))
+	mux.HandleFunc("GET "+proto.PathTunnels, s.authorize(s.status))
+	mux.HandleFunc("POST "+proto.PathTunnels+"/{connectId}/pairing", s.authorize(s.rotatePairing))
+	mux.HandleFunc("DELETE "+proto.PathTunnels+"/{connectId}", s.authorize(s.revoke))
 	return mux
 }
 
@@ -59,8 +63,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timestamp, err := strconv.ParseInt(r.Header.Get(proto.HeaderConnectTimestamp), 10, 64)
-	skew := int64(proto.MaxClockSkew / time.Second)
-	if err != nil || timestamp < now.Unix()-skew || timestamp > now.Unix()+skew {
+	if err != nil || !withinClockSkew(now, timestamp) {
 		proto.WriteError(w, http.StatusUnauthorized, proto.ErrClockSkew, "timestamp outside allowed window")
 		return
 	}
@@ -87,7 +90,8 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, redisTimeout)
 	defer cancel()
-	result, err := s.claim(ctx, id, instance, connectedAt, localInstance)
+	fingerprint := proto.Fingerprint(cert.RawSubjectPublicKeyInfo)
+	result, err := s.claim(ctx, id, instance, connectedAt, localInstance, fingerprint)
 	switch {
 	case err != nil:
 		if group == nil {
@@ -99,6 +103,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	case result == registryRevoked:
 		proto.WriteError(w, http.StatusUnauthorized, proto.ErrRevoked, "tunnel is revoked")
+		return
+	case result == registryInvalid:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "connector key is not registered")
 		return
 	case result == registryConflict:
 		proto.WriteError(w, http.StatusConflict, proto.ErrConflict, "another connector instance is active")
@@ -130,7 +137,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	connected := &connectorSession{Session: session, socket: socket, connectedAt: now.Unix()}
 	if group == nil {
-		group = &tunnelSessions{instance: instance}
+		group = &tunnelSessions{instance: instance, fingerprint: fingerprint}
 		s.tunnels[id] = group
 	}
 	group.sessions = append(group.sessions, connected)
@@ -151,113 +158,164 @@ func offersTunnelProtocol(r *http.Request) bool {
 	return false
 }
 
-func (s *Server) forward(path string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-		if err != nil {
-			proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "could not read body within 64 KiB")
-			return
-		}
-		request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.adminURL+path, bytes.NewReader(body))
-		if err != nil {
-			proto.WriteError(w, http.StatusBadGateway, proto.ErrUnavailable, "Admin unavailable")
-			return
-		}
-		request.Header.Set("Authorization", "Bearer "+s.token)
-		if contentType := r.Header.Get("Content-Type"); contentType != "" {
-			request.Header.Set("Content-Type", contentType)
-		}
-		response, err := s.admin.Do(request)
-		if err != nil {
-			proto.WriteError(w, http.StatusBadGateway, proto.ErrUnavailable, "Admin unavailable")
-			return
-		}
-		defer response.Body.Close()
-		for _, header := range response.Header.Values("Connection") {
-			for _, nominated := range strings.Split(header, ",") {
-				response.Header.Del(strings.TrimSpace(nominated))
-			}
-		}
-		for _, header := range []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
-			response.Header.Del(header)
-		}
-		for header, values := range response.Header {
-			w.Header()[header] = values
-		}
-		w.WriteHeader(response.StatusCode)
-		if _, err := io.Copy(w, response.Body); err != nil {
-			panic(http.ErrAbortHandler)
-		}
-	}
-}
+var consumePairing = redis.NewScript(`
+if redis.call("EXISTS", KEYS[3]) == 1 then return "REVOKED" end
+if redis.call("HGET", KEYS[1], "owner") ~= ARGV[1] then return "PAIRING_INVALID" end
+local key = redis.call("GET", KEYS[2])
+if not key then return "PAIRING_EXPIRED" end
+if key ~= ARGV[2] then return "PAIRING_INVALID" end
+redis.call("HSET", KEYS[1], "fingerprint", ARGV[3])
+redis.call("DEL", KEYS[2])
+return ""
+`)
 
-func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
-			proto.WriteError(w, http.StatusUnauthorized, proto.ErrUnauthorized, "invalid service authorization")
-			return
-		}
-		next(w, r)
+func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		proto.PairRequest
+		Proof *string `json:"proof"`
 	}
-}
-
-func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	ids := r.URL.Query()["id"]
-	if len(ids) > 100 {
-		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "at most 100 tunnel ids are allowed")
+	if !decodeBody(w, r, &input) || input.TenantID == "" || input.CSR == "" || input.Proof == nil ||
+		!proto.ConnectIDPattern.MatchString(input.ConnectID) {
+		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "invalid pairing request")
 		return
 	}
-	for _, id := range ids {
-		if !proto.ConnectIDPattern.MatchString(id) {
-			proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "invalid tunnel id")
-			return
-		}
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), redisTimeout)
-	defer cancel()
-	response := proto.StatusResponse{Tunnels: make(map[string]proto.TunnelStatus)}
-	for _, id := range ids {
-		if _, seen := response.Tunnels[id]; seen {
-			continue
-		}
-		replicas, err := s.liveReplicas(ctx, id)
-		if err != nil {
-			proto.WriteError(w, http.StatusServiceUnavailable, proto.ErrUnavailable, "registry unavailable")
-			return
-		}
-		state := proto.TunnelStatus{Online: len(replicas) != 0, Sessions: len(replicas)}
-		earliest := int64(math.MaxInt64)
-		for _, connected := range replicas {
-			earliest = min(earliest, connected)
-		}
-		if state.Online {
-			state.ConnectedAt = time.Unix(earliest, 0).UTC().Format(time.RFC3339)
-		}
-		response.Tunnels[id] = state
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
-}
-
-func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
-	var request proto.RevokeRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-	if err := decoder.Decode(&request); err != nil || !proto.ConnectIDPattern.MatchString(request.ConnectID) ||
-		request.TTLSeconds <= 0 || int64(request.TTLSeconds) > math.MaxInt64/int64(time.Second) ||
-		decoder.Decode(new(any)) != io.EOF {
-		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "invalid revocation request")
+	der, ok := strictBase64(input.CSR)
+	if !ok {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "invalid CSR")
 		return
 	}
+	id := input.ConnectID
 	ctx, cancel := context.WithTimeout(r.Context(), redisTimeout)
 	defer cancel()
-	_, err := s.redis.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		pipe.Set(ctx, revokedKey(request.ConnectID), "1", time.Duration(request.TTLSeconds)*time.Second)
-		pipe.Publish(ctx, revokeChannel, request.ConnectID)
-		return nil
-	})
+	pipe := s.redis.TxPipeline()
+	owner := pipe.HGet(ctx, tunnelKey(id), "owner")
+	key := pipe.Get(ctx, pairingKey(id))
+	revoked := pipe.Exists(ctx, revokedKey(id))
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		unavailable(w)
+		return
+	}
+	switch {
+	case revoked.Val() != 0:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrRevoked, "tunnel is revoked")
+		return
+	case owner.Val() != input.TenantID:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrPairingInvalid, "invalid pairing identity")
+		return
+	case key.Err() == redis.Nil:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrPairingExpired, "pairing token expired or consumed")
+		return
+	}
+	secret, err := hex.DecodeString(key.Val())
+	if err != nil || len(secret) != sha256.Size {
+		unavailable(w)
+		return
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write(der)
+	proof, ok := strictBase64(*input.Proof)
+	if !ok || !hmac.Equal(proof, mac.Sum(nil)) {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrPairingInvalid, "invalid pairing proof")
+		return
+	}
+	csr := parseCSR(der)
+	if csr == nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "invalid CSR")
+		return
+	}
+	issued, err := s.issuer.issue(id, owner.Val(), s.domain, csr)
 	if err != nil {
-		proto.WriteError(w, http.StatusServiceUnavailable, proto.ErrUnavailable, "registry unavailable")
+		unavailable(w)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	code, err := consumePairing.Run(ctx, s.redis, []string{tunnelKey(id), pairingKey(id), revokedKey(id)},
+		owner.Val(), key.Val(), issued.Fingerprint).Text()
+	switch {
+	case err != nil:
+		unavailable(w)
+	case code != "":
+		proto.WriteError(w, http.StatusUnauthorized, code, "pairing token or tunnel is no longer active")
+	default:
+		writeJSON(w, http.StatusOK, issued)
+	}
+}
+
+func (s *Server) renew(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		proto.RenewRequest
+		Timestamp *int64 `json:"timestamp"`
+	}
+	if !decodeBody(w, r, &input) || input.Certificate == "" || input.CSR == "" || input.Signature == "" ||
+		input.Timestamp == nil {
+		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "invalid renewal request")
+		return
+	}
+	certDER, certOK := strictBase64(input.Certificate)
+	csrDER, csrOK := strictBase64(input.CSR)
+	leaf, err := x509.ParseCertificate(certDER)
+	now := time.Now()
+	if !certOK || !csrOK || err != nil || leaf.IsCA || !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) ||
+		now.Before(s.issuer.ca.NotBefore) || now.After(s.issuer.ca.NotAfter) || !now.Before(leaf.NotAfter.Add(proto.RenewGrace)) {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "invalid renewal certificate or CSR")
+		return
+	}
+	identity, err := proto.VerifyTunnelCert(leaf, s.roots, s.domain, minTime(now, leaf.NotAfter))
+	pub, p256 := leaf.PublicKey.(*ecdsa.PublicKey)
+	if err != nil || !p256 || pub.Curve != elliptic.P256() {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "invalid renewal certificate")
+		return
+	}
+	if !withinClockSkew(now, *input.Timestamp) {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrClockSkew, "timestamp outside allowed window")
+		return
+	}
+	signature, ok := strictBase64(input.Signature)
+	id := identity.ConnectID
+	if !ok || proto.VerifyECDSA(leaf, proto.RenewMessage(id, *input.Timestamp, csrDER), signature) != nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrSignatureInvalid, "invalid renewal signature")
+		return
+	}
+	csr := parseCSR(csrDER)
+	if csr == nil || !bytes.Equal(csr.RawSubjectPublicKeyInfo, leaf.RawSubjectPublicKeyInfo) {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "renewal CSR must use the same key")
+		return
+	}
+	issued, err := s.issuer.issue(id, identity.TenantID, s.domain, csr)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), redisTimeout)
+	defer cancel()
+	owner, fingerprint, blocked, err := s.tunnelIdentity(ctx, id)
+	switch {
+	case err != nil:
+		unavailable(w)
+	case blocked:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrRevoked, "tunnel is revoked")
+	case owner != identity.TenantID || fingerprint != issued.Fingerprint:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrTunnelNotFound, "connector key is not registered")
+	default:
+		writeJSON(w, http.StatusOK, issued)
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func withinClockSkew(now time.Time, timestamp int64) bool {
+	skew := int64(proto.MaxClockSkew / time.Second)
+	return timestamp >= now.Unix()-skew && timestamp <= now.Unix()+skew
+}
+
+func (s *Server) tunnelIdentity(ctx context.Context, id string) (owner, fingerprint string, revoked bool, err error) {
+	pipe := s.redis.TxPipeline()
+	row := pipe.HGetAll(ctx, tunnelKey(id))
+	blocked := pipe.Exists(ctx, revokedKey(id))
+	_, err = pipe.Exec(ctx)
+	return row.Val()["owner"], row.Val()["fingerprint"], blocked.Val() != 0, err
 }
