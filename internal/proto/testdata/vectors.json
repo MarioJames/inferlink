@@ -1,0 +1,33 @@
+{
+  "ticket": {
+    "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "privateKeyPem": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n-----END PRIVATE KEY-----\n",
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\n-----END PUBLIC KEY-----\n",
+    "payload": {
+      "tid": "tenant_demo",
+      "cid": "c7k2m9x4q1ta",
+      "rid": "8b0c6f2e-2f4c-4d6a-9a51-3c2d1e0f9a7b",
+      "iat": 1796000000,
+      "exp": 1796000300
+    },
+    "payloadJson": "{\"tid\":\"tenant_demo\",\"cid\":\"c7k2m9x4q1ta\",\"rid\":\"8b0c6f2e-2f4c-4d6a-9a51-3c2d1e0f9a7b\",\"iat\":1796000000,\"exp\":1796000300}",
+    "ticket": "v1.eyJ0aWQiOiJ0ZW5hbnRfZGVtbyIsImNpZCI6ImM3azJtOXg0cTF0YSIsInJpZCI6IjhiMGM2ZjJlLTJmNGMtNGQ2YS05YTUxLTNjMmQxZTBmOWE3YiIsImlhdCI6MTc5NjAwMDAwMCwiZXhwIjoxNzk2MDAwMzAwfQ.nDQv88mdcSAzy16NGS7TwuZ3ziKfBigMiYHF9sBEPdh2UtYpk1et83-w3CdbtKS7prkmU1UhvxEoCCUiIv7kAA"
+  },
+  "pairing": {
+    "tenantId": "tenant_demo",
+    "connectId": "c7k2m9x4q1ta",
+    "secret": "q3Jk1Zx0Yw9Vt8Us7Rr6Qq5Pp4Oo3Nn2Mm1Ll0Kk9Jj",
+    "token": "tw1.dGVuYW50X2RlbW8.c7k2m9x4q1ta.q3Jk1Zx0Yw9Vt8Us7Rr6Qq5Pp4Oo3Nn2Mm1Ll0Kk9Jj",
+    "keyHex": "b1101668d92ae0292d0315824fdd9a21279513b74440077d1e52c92a78746086",
+    "csrBase64": "Zml4ZWQtY3NyLWJ5dGVzLWZvci10aGUtdmVjdG9y",
+    "proof": "3gK22O2VHCAzD3jUgqyLP/HeN173DWDwAtvInOlf2Ww="
+  },
+  "fingerprint": {
+    "spkiBase64": "MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+    "fingerprint": "SHA256:oFCDfYUHBYLM9zlLCYiEfMMSy4glm4lImfbyOc8XkaU"
+  },
+  "messages": {
+    "connect": "tunnel-connect\nc7k2m9x4q1ta\n0123456789abcdef0123456789abcdef\n1796000000",
+    "renew": "tunnel-renew\nc7k2m9x4q1ta\n1796000000\n5b216d538278682d4593285deed0c8f54b8b4940e93a1a0c1bab92a59fe3331d"
+  }
+}
