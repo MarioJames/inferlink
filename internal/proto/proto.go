@@ -20,6 +20,7 @@ const (
 	PathConnect = "/v1/connect"
 	PathPair    = "/v1/pair"
 	PathRenew   = "/v1/renew"
+	PathUnpair  = "/v1/unpair"
 	PathHealth  = "/healthz"
 
 	// WebSocket subprotocol of PathConnect. The socket carries one yamux

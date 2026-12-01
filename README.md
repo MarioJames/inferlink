@@ -58,7 +58,7 @@ To manage the lifecycle on Linux hosts without or with systemd:
 inferlink stop vllm && inferlink start vllm
 inferlink install vllm        # installs inferlink-<connectId>.service
 inferlink uninstall vllm      # removes systemd unit, keeps local state (--purge to delete)
-inferlink remove vllm         # stops, wipes key.pem and removes local state
+inferlink remove vllm         # unpairs on relay, stops, wipes key.pem and removes local state (--local-only to skip relay)
 ```
 
 Send requests to the returned `baseURL` exactly as you would send them to the

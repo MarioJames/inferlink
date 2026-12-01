@@ -58,7 +58,7 @@ URL through command-line flags and saves its identity and settings locally.
 
 | Listener | Routes |
 | --- | --- |
-| Connector | `GET /v1/connect`, `POST /v1/pair`, `POST /v1/renew`, `GET /healthz` |
+| Connector | `GET /v1/connect`, `POST /v1/pair`, `POST /v1/renew`, `POST /v1/unpair`, `GET /healthz` |
 | Data | Ordinary HTTP requests with `Host: <connectId>.<domain>` |
 | Peer | Inner TLS from other relay replicas, routed by SNI to local sessions |
 | Management | `/v1/tunnels`, `GET /healthz` |
@@ -148,6 +148,15 @@ existing `proto.PairRequest` or `proto.RenewRequest` and receives
   days. It verifies the current key's signature over `proto.RenewMessage`,
   timestamp within ±120 seconds, the stored owner and fingerprint, and the
   same public key in the new CSR. Renewal preserves the fingerprint.
+- Unpair (`POST /v1/unpair`) verifies the leaf and CA (allowing up to 30 days
+  past expiry), timestamp within ±120 seconds, the current key's signature over
+  `proto.UnpairMessage` (`"tunnel-unpair\n<connectId>\n<timestamp>"`), and the
+  stored owner and fingerprint. On match it atomically removes `fingerprint` from
+  `il:tunnel:<connectId>`, deletes `il:conn:<connectId>`, broadcasts on
+  `il:revoke` to disconnect live sessions across replicas, and returns `204`.
+  It does not set `il:revoked:<connectId>`, so the tunnel remains reusable by
+  issuing a new pairing code from the management API while the unpaired key is
+  immediately invalidated everywhere.
 
 ### Management API
 
@@ -201,8 +210,8 @@ inferlink list [--json]
 inferlink status [target] [--json] [--check]
 inferlink logs [target] [-n <lines>] [-f]
 inferlink install [target]                # writes and enables inferlink-<connectId>.service
-inferlink uninstall [target] [--purge]
-inferlink remove [target]                 # aliases: ls -> list, rm -> remove
+inferlink uninstall [target] [--purge] [--local-only]
+inferlink remove [target] [--local-only]  # aliases: ls -> list, rm -> remove
 inferlink doctor [target] [--json]
 inferlink version                         # or --version / -v
 ```

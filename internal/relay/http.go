@@ -32,6 +32,7 @@ func (s *Server) publicHandler() http.Handler {
 	mux.HandleFunc("GET "+proto.PathConnect, s.connect)
 	mux.HandleFunc("POST "+proto.PathPair, s.pair)
 	mux.HandleFunc("POST "+proto.PathRenew, s.renew)
+	mux.HandleFunc("POST "+proto.PathUnpair, s.unpair)
 	return mux
 }
 
@@ -297,6 +298,67 @@ func (s *Server) renew(w http.ResponseWriter, r *http.Request) {
 		proto.WriteError(w, http.StatusUnauthorized, proto.ErrTunnelNotFound, "connector key is not registered")
 	default:
 		writeJSON(w, http.StatusOK, issued)
+	}
+}
+
+var unpairTunnel = redis.NewScript(`
+if redis.call("EXISTS", KEYS[3]) == 1 then return "REVOKED" end
+if redis.call("HGET", KEYS[1], "owner") ~= ARGV[1] then return "TUNNEL_NOT_FOUND" end
+if redis.call("HGET", KEYS[1], "fingerprint") ~= ARGV[2] then return "TUNNEL_NOT_FOUND" end
+redis.call("HDEL", KEYS[1], "fingerprint")
+redis.call("DEL", KEYS[2])
+redis.call("PUBLISH", ARGV[3], ARGV[4])
+return ""
+`)
+
+func (s *Server) unpair(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		proto.UnpairRequest
+		Timestamp *int64 `json:"timestamp"`
+	}
+	if !decodeBody(w, r, &input) || input.Certificate == "" || input.Signature == "" || input.Timestamp == nil {
+		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "invalid unpair request")
+		return
+	}
+	certDER, certOK := strictBase64(input.Certificate)
+	leaf, err := x509.ParseCertificate(certDER)
+	now := time.Now()
+	if !certOK || err != nil || leaf.IsCA || !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) ||
+		now.Before(s.issuer.ca.NotBefore) || now.After(s.issuer.ca.NotAfter) || !now.Before(leaf.NotAfter.Add(proto.RenewGrace)) {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "invalid unpair certificate")
+		return
+	}
+	identity, err := proto.VerifyTunnelCert(leaf, s.roots, s.domain, minTime(now, leaf.NotAfter))
+	pub, p256 := leaf.PublicKey.(*ecdsa.PublicKey)
+	if err != nil || !p256 || pub.Curve != elliptic.P256() {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "invalid unpair certificate")
+		return
+	}
+	if !withinClockSkew(now, *input.Timestamp) {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrClockSkew, "timestamp outside allowed window")
+		return
+	}
+	signature, ok := strictBase64(input.Signature)
+	id := identity.ConnectID
+	if !ok || proto.VerifyECDSA(leaf, proto.UnpairMessage(id, *input.Timestamp), signature) != nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrSignatureInvalid, "invalid unpair signature")
+		return
+	}
+	fingerprint := proto.Fingerprint(leaf.RawSubjectPublicKeyInfo)
+	ctx, cancel := context.WithTimeout(r.Context(), redisTimeout)
+	defer cancel()
+	code, err := unpairTunnel.Run(ctx, s.redis, []string{tunnelKey(id), connKey(id), revokedKey(id)},
+		identity.TenantID, fingerprint, revokeChannel, id).Text()
+	switch {
+	case err != nil:
+		unavailable(w)
+	case code == proto.ErrRevoked:
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrRevoked, "tunnel is revoked")
+	case code != "":
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrTunnelNotFound, "connector key is not registered")
+	default:
+		s.revokeLocal(id)
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 

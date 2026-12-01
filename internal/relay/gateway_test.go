@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -386,5 +387,141 @@ func TestSanitizedHTTPLoggerRedactsRawError(t *testing.T) {
 		if strings.Contains(out, secret) {
 			t.Fatalf("sanitizedHTTPLogger leaked %q in %q", secret, out)
 		}
+	}
+}
+
+func TestUnpairClearsFingerprintDisconnectsAndPreservesTunnel(t *testing.T) {
+	redis := miniredis.RunT(t)
+	identity := makeIdentity(t)
+	s := startRelay(t, redis, identity)
+
+	tunnel := createTestTunnel(t, s, "tenant_unpair")
+	id := tunnel.ConnectID
+	status := func() proto.TunnelStatus {
+		return decodeResponse[proto.StatusResponse](t, internalRequest(t, s, http.MethodGet,
+			proto.PathTunnels+"?id="+id, testToken, ""), 200).Tunnels[id]
+	}
+
+	// Pair and connect a real connector against the real relay.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer upstream.Close()
+
+	stateDir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts := connector.Defaults()
+	opts.StateDir = stateDir
+	opts.Server = "http://" + s.Addresses().Public
+	opts.Token = tunnel.Token
+	opts.Upstream = upstream.URL
+	opts.Sessions = 1
+	done := make(chan error, 1)
+	go func() {
+		done <- connector.Run(ctx, opts, true, io.Discard, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := status(); st.Paired && st.Online {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := status(); !st.Paired || !st.Online {
+		t.Fatalf("connector did not come online: %+v", st)
+	}
+
+	// Read the paired leaf cert to test rejected unpair requests and old-key protection later.
+	rawState, err := os.ReadFile(stateDir + "/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stateMap struct {
+		Certificate string `json:"certificate"`
+	}
+	if err := json.Unmarshal(rawState, &stateMap); err != nil {
+		t.Fatal(err)
+	}
+	certBlock, _ := pem.Decode([]byte(stateMap.Certificate))
+	rawKey, err := os.ReadFile(stateDir + "/key.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBlock, _ := pem.Decode(rawKey)
+	parsedKey, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := parsedKey.(*ecdsa.PrivateKey)
+
+	// Invalid signature and clock skew must be rejected without touching the active session.
+	now := time.Now().Unix()
+	expectError(t, publicPost(t, s, proto.PathUnpair, proto.UnpairRequest{
+		Certificate: base64.StdEncoding.EncodeToString(certBlock.Bytes),
+		Timestamp:   now,
+		Signature:   base64.StdEncoding.EncodeToString([]byte("bad-sig")),
+	}), 401, proto.ErrSignatureInvalid)
+
+	skewTS := now - int64(proto.MaxClockSkew/time.Second) - 10
+	skewSig, _ := proto.SignECDSA(oldKey, proto.UnpairMessage(id, skewTS))
+	expectError(t, publicPost(t, s, proto.PathUnpair, proto.UnpairRequest{
+		Certificate: base64.StdEncoding.EncodeToString(certBlock.Bytes),
+		Timestamp:   skewTS,
+		Signature:   base64.StdEncoding.EncodeToString(skewSig),
+	}), 401, proto.ErrClockSkew)
+	if st := status(); !st.Paired || !st.Online {
+		t.Fatalf("rejected unpair altered tunnel state: %+v", st)
+	}
+
+	// Now run connector.Remove (default remote unpair) — must unpair on relay,
+	// disconnect active session, wipe local state, and keep the tunnel reusable.
+	var out, errOut strings.Builder
+	// Cancel context after a moment if Remove stops via control socket first.
+	if err := connector.Remove(t.Context(), stateDir, false, &out, &errOut); err != nil {
+		t.Fatalf("connector.Remove failed: %v (out=%q err=%q)", err, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "已向中继解绑") {
+		t.Fatalf("expected remote unpair confirmation, got %q", out.String())
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connector did not exit after Remove")
+	}
+
+	// Relay must immediately report paired=false, online=false.
+	if st := status(); st.Paired || st.Online {
+		t.Fatalf("tunnel still paired or online after unpair: %+v", st)
+	}
+
+	// Second unpair with the old key returns 401 TUNNEL_NOT_FOUND.
+	now = time.Now().Unix()
+	oldSig, _ := proto.SignECDSA(oldKey, proto.UnpairMessage(id, now))
+	expectError(t, publicPost(t, s, proto.PathUnpair, proto.UnpairRequest{
+		Certificate: base64.StdEncoding.EncodeToString(certBlock.Bytes),
+		Timestamp:   now,
+		Signature:   base64.StdEncoding.EncodeToString(oldSig),
+	}), 401, proto.ErrTunnelNotFound)
+
+	// Tunnel itself is NOT revoked: management API can rotate pairing and pair a replacement key.
+	rotated := decodeResponse[pairingResponse](t, internalRequest(t, s, http.MethodPost, proto.PathTunnels+"/"+id+"/pairing", testToken, ""), 200)
+	_, newCSR := testCSR(t)
+	_ = decodeResponse[proto.IssueResponse](t, publicPost(t, s, proto.PathPair, pairInput(t, rotated.Token, newCSR)), 200)
+	if st := status(); !st.Paired {
+		t.Fatalf("replacement pairing failed after unpair: %+v", st)
+	}
+
+	// Old unpaired key must NOT be able to unpair the newly paired replacement connector.
+	now = time.Now().Unix()
+	oldSig, _ = proto.SignECDSA(oldKey, proto.UnpairMessage(id, now))
+	expectError(t, publicPost(t, s, proto.PathUnpair, proto.UnpairRequest{
+		Certificate: base64.StdEncoding.EncodeToString(certBlock.Bytes),
+		Timestamp:   now,
+		Signature:   base64.StdEncoding.EncodeToString(oldSig),
+	}), 401, proto.ErrTunnelNotFound)
+	if st := status(); !st.Paired {
+		t.Fatalf("old key unexpectedly unpaired replacement connector: %+v", st)
 	}
 }

@@ -38,8 +38,8 @@ const usage = `inferlink 私有推理连接器
   inferlink status [实例] [--json] [--check]
   inferlink logs [实例] [-n <行数>] [-f]
   inferlink install [实例]
-  inferlink uninstall [实例] [--purge]
-  inferlink remove [实例]
+  inferlink uninstall [实例] [--purge] [--local-only]
+  inferlink remove [实例] [--local-only]
   inferlink doctor [实例] [--json]
   inferlink version
 
@@ -103,6 +103,7 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		checkProbe bool
 		allTargets bool
 		purge      bool
+		localOnly  bool
 		logLines   int
 		logFollow  bool
 	)
@@ -153,6 +154,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	if subcommand == "uninstall" {
 		flags.BoolVar(&purge, "purge", false, "卸载服务后同时删除本地状态目录")
+	}
+	if subcommand == "remove" || subcommand == "uninstall" {
+		flags.BoolVar(&localOnly, "local-only", false, "仅清理本地状态，不向中继发送解绑请求")
 	}
 	if subcommand == "logs" {
 		flags.IntVar(&logLines, "lines", 50, "显示末尾日志行数")
@@ -330,7 +334,7 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			log.Error("无法定位实例", "error", resolveErr)
 			return 1
 		}
-		err = connector.Uninstall(ctx, dir, purge, out, errOut)
+		err = connector.Uninstall(ctx, dir, purge, localOnly, out, errOut)
 
 	case "remove":
 		target, ok := singleTarget(positionals, log)
@@ -346,7 +350,7 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			log.Error("无法定位实例", "error", resolveErr)
 			return 1
 		}
-		err = connector.Remove(ctx, dir, out, errOut)
+		err = connector.Remove(ctx, dir, localOnly, out, errOut)
 
 	case "doctor":
 		target, ok := singleTarget(positionals, log)

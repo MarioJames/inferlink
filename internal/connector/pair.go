@@ -214,6 +214,49 @@ func renew(ctx context.Context, client *http.Client, server *url.URL, dir string
 	return saveIssuedIdentity(dir, state, old.key, false)
 }
 
+// unpair sends a signed POST /v1/unpair request to the relay so the current
+// connector key is immediately cleared and disconnected. It returns
+// alreadyInvalid=true when the relay reports the tunnel is already revoked or
+// no longer paired to this key.
+func unpair(ctx context.Context, client *http.Client, server *url.URL, id *identity) (alreadyInvalid bool, err error) {
+	now := time.Now().Unix()
+	signature, err := proto.SignECDSA(id.key, proto.UnpairMessage(id.state.ConnectID, now))
+	if err != nil {
+		return false, err
+	}
+	body, err := json.Marshal(proto.UnpairRequest{
+		Certificate: base64.StdEncoding.EncodeToString(id.cert.Leaf.Raw),
+		Timestamp:   now,
+		Signature:   base64.StdEncoding.EncodeToString(signature),
+	})
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, appendPath(server, proto.PathUnpair, proto.PathUnpair).String(), bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		var transportErr *url.Error
+		if errors.As(err, &transportErr) {
+			err = transportErr.Err
+		}
+		return false, fmt.Errorf("无法连接中继：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK {
+		return false, nil
+	}
+	rErr := readRelayError(resp)
+	if rErr.status == http.StatusUnauthorized &&
+		(rErr.code == proto.ErrRevoked || rErr.code == proto.ErrTunnelNotFound) {
+		return true, nil
+	}
+	return false, classifyIssue(rErr)
+}
+
 func saveIssuedIdentity(dir string, state State, key *ecdsa.PrivateKey, writeKey bool) (*identity, error) {
 	id, err := makeIdentity(state, key)
 	if err != nil {

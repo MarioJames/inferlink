@@ -44,8 +44,10 @@ type mockRelay struct {
 	tenant    string
 	secret    string
 
-	mu       sync.Mutex
-	sessions map[string][]*yamux.Session
+	mu        sync.Mutex
+	sessions  map[string][]*yamux.Session
+	unpaired  map[string]int
+	unpairErr int // optional HTTP status override for testing failure paths
 }
 
 func newMockRelay(t *testing.T) *mockRelay {
@@ -80,6 +82,7 @@ func newMockRelay(t *testing.T) *mockRelay {
 		domain: "tunnel.test", tenant: "tenant_cli",
 		secret:   "0123456789012345678901234567890123456789012",
 		sessions: make(map[string][]*yamux.Session),
+		unpaired: make(map[string]int),
 	}
 
 	mux := http.NewServeMux()
@@ -87,6 +90,7 @@ func newMockRelay(t *testing.T) *mockRelay {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST "+proto.PathPair, m.handlePair)
+	mux.HandleFunc("POST "+proto.PathUnpair, m.handleUnpair)
 	mux.HandleFunc("GET "+proto.PathConnect, m.handleConnect)
 	m.server = httptest.NewServer(mux)
 	t.Cleanup(func() {
@@ -144,6 +148,52 @@ func (m *mockRelay) handlePair(w http.ResponseWriter, r *http.Request) {
 		Domain:          host,
 		Fingerprint:     proto.Fingerprint(csr.RawSubjectPublicKeyInfo),
 	})
+}
+
+func (m *mockRelay) handleUnpair(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	override := m.unpairErr
+	m.mu.Unlock()
+	if override == http.StatusServiceUnavailable {
+		proto.WriteError(w, http.StatusServiceUnavailable, proto.ErrUnavailable, "relay unavailable")
+		return
+	}
+	if override == http.StatusUnauthorized {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrRevoked, "revoked")
+		return
+	}
+	var req proto.UnpairRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	der, err := base64.StdEncoding.DecodeString(req.Certificate)
+	if err != nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "bad cert")
+		return
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "bad cert")
+		return
+	}
+	id, err := proto.VerifyTunnelCert(leaf, m.roots, m.domain, time.Now())
+	if err != nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrCertInvalid, "verify failed")
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(req.Signature)
+	if err != nil || proto.VerifyECDSA(leaf, proto.UnpairMessage(id.ConnectID, req.Timestamp), sig) != nil {
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrSignatureInvalid, "bad sig")
+		return
+	}
+	m.mu.Lock()
+	m.unpaired[id.ConnectID]++
+	for _, s := range m.sessions[id.ConnectID] {
+		_ = s.Close()
+	}
+	m.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (m *mockRelay) handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -446,10 +496,30 @@ func TestCLIDaemonMultiInstanceZeroRetentionLifecycle(t *testing.T) {
 		t.Fatalf("status reported running=true after SIGKILL (fooled by stale socket): %+v", afterKill)
 	}
 
-	// C2: remove ollama -> deletes its directory, leaves demo untouched
+	// C2: remove ollama calls POST /v1/unpair by default, deletes its directory, leaves demo untouched
+	relay.mu.Lock()
+	relay.unpairErr = http.StatusServiceUnavailable
+	relay.mu.Unlock()
+	_, errOut, code = runCLI(t, bin, "", nil, "remove", "ollama", "--state-root", stateRoot)
+	if code == 0 || !strings.Contains(errOut, "--local-only") {
+		t.Fatalf("remove should fail cleanly and hint --local-only when relay unavailable: code=%d err=%q", code, errOut)
+	}
+	if _, err := os.Stat(connector.TunnelDir(stateRoot, cidB)); err != nil {
+		t.Fatalf("failed remote unpair should preserve local dir: %v", err)
+	}
+
+	relay.mu.Lock()
+	relay.unpairErr = 0
+	relay.mu.Unlock()
 	out, errOut, code = runCLI(t, bin, "", nil, "remove", "ollama", "--state-root", stateRoot)
-	if code != 0 || !strings.Contains(out, "已移除本地实例") {
+	if code != 0 || !strings.Contains(out, "已向中继解绑") {
 		t.Fatalf("remove ollama failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	relay.mu.Lock()
+	unpairCount := relay.unpaired[cidB]
+	relay.mu.Unlock()
+	if unpairCount != 1 {
+		t.Fatalf("expected 1 unpair call for %s, got %d", cidB, unpairCount)
 	}
 	if _, err := os.Stat(connector.TunnelDir(stateRoot, cidB)); !os.IsNotExist(err) {
 		t.Fatalf("removed tunnel dir still exists: %v", err)
@@ -457,6 +527,18 @@ func TestCLIDaemonMultiInstanceZeroRetentionLifecycle(t *testing.T) {
 	if _, err := os.Stat(connector.TunnelDir(stateRoot, cidA)); err != nil {
 		t.Fatalf("other tunnel dir was unexpectedly affected: %v", err)
 	}
+
+	// remove --local-only succeeds even when relay is unavailable (without calling /v1/unpair)
+	relay.mu.Lock()
+	relay.unpairErr = http.StatusServiceUnavailable
+	relay.mu.Unlock()
+	out, errOut, code = runCLI(t, bin, "", nil, "remove", "demo", "--local-only", "--state-root", stateRoot)
+	if code != 0 || !strings.Contains(out, "未通知中继解绑") {
+		t.Fatalf("remove --local-only failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	relay.mu.Lock()
+	relay.unpairErr = 0
+	relay.mu.Unlock()
 
 	// K1: legacy flat --state-dir works with INFERLINK_TOKEN, status, and list
 	legacyDir := t.TempDir()

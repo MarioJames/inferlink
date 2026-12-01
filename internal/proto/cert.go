@@ -104,6 +104,13 @@ func RenewMessage(connectID string, timestamp int64, csrDER []byte) []byte {
 	return fmt.Appendf(nil, "tunnel-renew\n%s\n%d\n%s", connectID, timestamp, hex.EncodeToString(sum[:]))
 }
 
+// UnpairMessage is the byte string the connector signs for PathUnpair:
+//
+//	"tunnel-unpair\n<connectId>\n<timestamp>"
+func UnpairMessage(connectID string, timestamp int64) []byte {
+	return fmt.Appendf(nil, "tunnel-unpair\n%s\n%d", connectID, timestamp)
+}
+
 // SignECDSA signs SHA-256(msg) and returns the ASN.1 DER signature.
 func SignECDSA(key *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
 	sum := sha256.Sum256(msg)

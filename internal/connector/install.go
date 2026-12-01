@@ -184,8 +184,9 @@ WantedBy=%s
 }
 
 // Uninstall disables and removes the systemd unit for stateDir. When purge is
-// true, it also removes the local instance state directory.
-func Uninstall(ctx context.Context, stateDir string, purge bool, out, errOut io.Writer) error {
+// true, it also removes the local instance state directory (unpairing on the
+// relay first unless localOnly is true).
+func Uninstall(ctx context.Context, stateDir string, purge, localOnly bool, out, errOut io.Writer) error {
 	absDir, err := filepath.Abs(stateDir)
 	if err != nil {
 		return err
@@ -209,7 +210,7 @@ func Uninstall(ctx context.Context, stateDir string, purge bool, out, errOut io.
 		fmt.Fprintf(out, "未找到对应的 systemd 服务单元\n")
 	}
 	if purge {
-		return Remove(ctx, absDir, out, errOut)
+		return Remove(ctx, absDir, localOnly, out, errOut)
 	}
 	return nil
 }
@@ -230,9 +231,10 @@ func uninstall(ctx context.Context, unitPath, name string, user bool, run system
 	return nil
 }
 
-// Remove stops any running process / systemd unit for stateDir, securely wipes
-// key.pem, and removes local connector files.
-func Remove(ctx context.Context, stateDir string, out, errOut io.Writer) error {
+// Remove unpairs the connector on the relay (unless localOnly is true), stops
+// any running process / systemd unit for stateDir, securely wipes key.pem, and
+// removes local connector files.
+func Remove(ctx context.Context, stateDir string, localOnly bool, out, errOut io.Writer) error {
 	absDir, err := filepath.Abs(stateDir)
 	if err != nil {
 		return err
@@ -243,6 +245,37 @@ func Remove(ctx context.Context, stateDir string, out, errOut io.Writer) error {
 	if stateErr == nil {
 		label = displayID(state)
 		connectID = state.ConnectID
+	}
+
+	remoteNote := "（未通知中继解绑）"
+	if !localOnly && stateErr == nil {
+		key, keyErr := readKey(absDir)
+		if keyErr == nil {
+			id, idErr := makeIdentity(state, key)
+			if idErr == nil {
+				opts := Defaults()
+				_ = applySavedOptions(&opts, state.Options)
+				server, parseErr := parseURL(state.Server, "--server")
+				if parseErr != nil {
+					return parseErr
+				}
+				tlsCfg, tlsErr := clientTLS(opts.CAFile, true)
+				if tlsErr != nil {
+					return tlsErr
+				}
+				client := relayClient(tlsCfg, true)
+				defer client.CloseIdleConnections()
+				alreadyInvalid, unpairErr := unpair(ctx, client, server, id)
+				if unpairErr != nil {
+					return fmt.Errorf("通知中继解绑失败：%w（如需仅清理本机状态，请加 --local-only）", unpairErr)
+				}
+				if alreadyInvalid {
+					remoteNote = "（中继侧凭证已失效或已解绑）"
+				} else {
+					remoteNote = "（已向中继解绑）"
+				}
+			}
+		}
 	}
 
 	if name, unitPath, user, found := findInstalledUnit(absDir, connectID); found {
@@ -272,7 +305,7 @@ func Remove(ctx context.Context, stateDir string, out, errOut io.Writer) error {
 	_ = os.Remove(controlSocketPath(absDir))
 	// Remove directory only if now empty (safe for custom/legacy directories).
 	_ = os.Remove(absDir)
-	fmt.Fprintf(out, "已移除本地实例  %s（如需彻底撤销隧道，请在管理端删除）\n", label)
+	fmt.Fprintf(out, "已移除本地实例  %s%s\n", label, remoteNote)
 	return nil
 }
 

@@ -74,6 +74,13 @@ type RenewRequest struct {
 	Signature   string `json:"signature"` // base64 (std) ECDSA over RenewMessage, current key
 }
 
+// UnpairRequest: connector → relay PathUnpair.
+type UnpairRequest struct {
+	Certificate string `json:"certificate"` // base64 (std) DER of the current leaf
+	Timestamp   int64  `json:"timestamp"`
+	Signature   string `json:"signature"` // base64 (std) ECDSA over UnpairMessage, current key
+}
+
 // IssueResponse answers both PairRequest and RenewRequest.
 type IssueResponse struct {
 	Certificate     string `json:"certificate"`     // PEM leaf
