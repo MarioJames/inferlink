@@ -73,9 +73,14 @@ case "$COMPONENT" in
     ;;
 esac
 
-if [ -z "$REPO" ] && [ "$DEFAULT_REPO" != "__INFERLINK_DEFAULT_REPO__" ]; then
-  REPO="$DEFAULT_REPO"
-fi
+case "$DEFAULT_REPO" in
+  ""|__INFERLINK_*) ;;
+  *)
+    if [ -z "$REPO" ]; then
+      REPO="$DEFAULT_REPO"
+    fi
+    ;;
+esac
 
 detect_os() {
   case "$(uname -s)" in
