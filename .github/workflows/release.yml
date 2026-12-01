@@ -381,6 +381,7 @@ jobs:
           S3_BUCKET: ${{ vars.S3_BUCKET || secrets.S3_BUCKET }}
           S3_ENDPOINT: ${{ vars.S3_ENDPOINT || secrets.S3_ENDPOINT }}
           S3_PREFIX: ${{ vars.S3_PREFIX || secrets.S3_PREFIX || 'inferlink' }}
+          S3_ADDRESSING_STYLE: ${{ vars.S3_ADDRESSING_STYLE || 'virtual' }}
           DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL || secrets.DOWNLOAD_BASE_URL }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
@@ -408,6 +409,7 @@ jobs:
           ENDPOINT_ARGS=()
           if [ -n "$S3_ENDPOINT" ]; then
             ENDPOINT_ARGS=(--endpoint-url "$S3_ENDPOINT")
+            aws configure set default.s3.addressing_style "$S3_ADDRESSING_STYLE"
           fi
 
           upload_dir() {
