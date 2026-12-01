@@ -1,0 +1,307 @@
+name: Release
+
+run-name: Release ${{ inputs.version || github.ref_name }} (${{ inputs.channel || 'tag' }})
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel"
+        required: true
+        type: choice
+        default: beta
+        options:
+          - beta
+          - production
+      version:
+        description: "Semver version for production (e.g. 0.1.0), optional for beta"
+        required: false
+        type: string
+        default: ""
+      changelog:
+        description: "Release notes markdown (optional; auto-generated when empty)"
+        required: false
+        type: string
+        default: ""
+      changelog_summary:
+        description: "Short one-line summary for this release (optional)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.26"
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      target_sha: ${{ steps.meta.outputs.target_sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish_latest: ${{ steps.meta.outputs.publish_latest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version and channel
+        id: meta
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: bash ./.github/scripts/release/prepare-release.sh
+
+      - name: Summary
+        run: |
+          {
+            echo "## inferlink Release"
+            echo
+            echo "- Tag: \`${{ steps.meta.outputs.tag }}\`"
+            echo "- Version: \`${{ steps.meta.outputs.version }}\`"
+            echo "- Channel: \`${{ steps.meta.outputs.channel }}\`"
+            echo "- Target SHA: \`${{ steps.meta.outputs.target_sha }}\`"
+            echo "- Prerelease: \`${{ steps.meta.outputs.prerelease }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: Verify tests before release
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Vet and race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+  build-binaries:
+    name: Build binaries (${{ matrix.os }}/${{ matrix.arch }})
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            with_relay: true
+          - os: linux
+            arch: arm64
+            with_relay: true
+          - os: darwin
+            arch: amd64
+            with_relay: false
+          - os: darwin
+            arch: arm64
+            with_relay: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Build static binaries
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.short_sha }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
+          WITH_RELAY: ${{ matrix.with_relay }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          SUFFIX="${GOOS}-${GOARCH}"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
+          go build -trimpath -ldflags="${LDFLAGS}" -o "dist/inferlink-${SUFFIX}" ./cmd/inferlink
+          if [ "$WITH_RELAY" = "true" ]; then
+            go build -trimpath -ldflags="-s -w" -o "dist/inferlink-relay-${SUFFIX}" ./cmd/inferlink-relay
+            go build -trimpath -ldflags="-s -w" -o "dist/inferlink-keygen-${SUFFIX}" ./cmd/inferlink-keygen
+          fi
+          ls -lh dist/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  build-docker:
+    name: Build & push Docker (${{ matrix.target }})
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: relay
+            image_name: inferlink-relay
+          - target: connector
+            image_name: inferlink
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - name: Resolve registry and image tags
+        id: registry
+        env:
+          DOCKER_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
+          DOCKER_IMAGE_PREFIX: ${{ secrets.DOCKER_IMAGE_PREFIX }}
+          IMAGE_NAME: ${{ matrix.image_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
+        run: |
+          set -euo pipefail
+          REGISTRY="${DOCKER_REGISTRY:-ghcr.io}"
+          if [ -n "$DOCKER_IMAGE_PREFIX" ]; then
+            PREFIX="${DOCKER_IMAGE_PREFIX%/}"
+          else
+            OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+            PREFIX="${REGISTRY}/${OWNER_LOWER}"
+          fi
+          IMAGE="${PREFIX}/${IMAGE_NAME}"
+          {
+            echo "registry=${REGISTRY}"
+            echo "image=${IMAGE}"
+            echo "tags<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:sha-${SHORT_SHA}"
+            if [ "$PUBLISH_LATEST" = "true" ]; then
+              echo "${IMAGE}:latest"
+            elif [ "$CHANNEL" = "beta" ]; then
+              echo "${IMAGE}:beta"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.registry.outputs.registry }}
+          username: ${{ secrets.DOCKER_USERNAME || github.actor }}
+          password: ${{ secrets.DOCKER_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: ${{ matrix.target }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            COMMIT=${{ needs.prepare.outputs.short_sha }}
+            BUILD_DATE=${{ needs.prepare.outputs.build_date }}
+          tags: ${{ steps.registry.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-binaries, build-docker]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
+          CHANGELOG: ${{ inputs.changelog }}
+          CHANGELOG_SUMMARY: ${{ inputs.changelog_summary }}
+        run: |
+          set -euo pipefail
+          NOTES_ARGS=()
+          if [ -n "$CHANGELOG" ] || [ -n "$CHANGELOG_SUMMARY" ]; then
+            {
+              if [ -n "$CHANGELOG_SUMMARY" ]; then
+                echo "$CHANGELOG_SUMMARY"
+                echo
+              fi
+              if [ -n "$CHANGELOG" ]; then
+                echo "$CHANGELOG"
+              fi
+            } > release-notes.md
+            NOTES_ARGS=(--notes-file release-notes.md)
+          else
+            NOTES_ARGS=(--generate-notes)
+          fi
+
+          EXTRA_ARGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          if [ "$PUBLISH_LATEST" = "true" ]; then
+            EXTRA_ARGS+=(--latest)
+          else
+            EXTRA_ARGS+=(--latest=false)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" "${NOTES_ARGS[@]}" "${EXTRA_ARGS[@]}"
+          else
+            gh release create "$TAG" dist/* \
+              --target "$TARGET_SHA" \
+              --title "inferlink $TAG" \
+              "${NOTES_ARGS[@]}" \
+              "${EXTRA_ARGS[@]}"
+          fi
