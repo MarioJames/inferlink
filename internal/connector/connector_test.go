@@ -194,6 +194,7 @@ func TestPairingStateAndLock(t *testing.T) {
 
 func TestInstallUsesSystemdScope(t *testing.T) {
 	dir := t.TempDir()
+	unitName := UnitName(testCID)
 	for _, user := range []bool{true, false} {
 		unitDir := t.TempDir()
 		var calls [][]string
@@ -201,7 +202,7 @@ func TestInstallUsesSystemdScope(t *testing.T) {
 			calls = append(calls, append([]string(nil), args...))
 			return nil
 		}
-		if err := install(t.Context(), "/path with space/connector", dir, unitDir, user, run); err != nil {
+		if err := install(t.Context(), "/path with space/connector", dir, unitDir, unitName, "demo", user, run); err != nil {
 			t.Fatal(err)
 		}
 		expected := [][]string{{"daemon-reload"}, {"enable", "--now", unitName}}
@@ -224,6 +225,14 @@ func TestInstallUsesSystemdScope(t *testing.T) {
 			if !strings.Contains(string(unit), field+"\n") {
 				t.Errorf("unit missing %q", field)
 			}
+		}
+		// Uninstall removes the unit file and reloads systemd.
+		calls = nil
+		if err := uninstall(t.Context(), filepath.Join(unitDir, unitName), unitName, user, run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(unitDir, unitName)); !os.IsNotExist(err) {
+			t.Fatalf("unit file still exists after uninstall: %v", err)
 		}
 	}
 }
@@ -250,5 +259,71 @@ func TestPairingFailureExitCodes(t *testing.T) {
 		if test.status == 401 && !strings.Contains(err.Error(), "管理端") {
 			t.Errorf("pairing rejection should direct user to the management client, got %v", err)
 		}
+		for _, orphan := range []string{"key.pem", "state.json", "connector.lock"} {
+			if _, statErr := os.Stat(filepath.Join(options.StateDir, orphan)); !os.IsNotExist(statErr) {
+				t.Errorf("failed pairing (%s) left orphan file %s", test.wireCode, orphan)
+			}
+		}
+	}
+}
+
+func TestInstallRejectsUnpairedDir(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut strings.Builder
+	err := Install(t.Context(), dir, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "先完成配对") {
+		t.Fatalf("Install on unpaired dir = %v, want pairing error", err)
+	}
+}
+
+func TestSavedOptionsAndControlSocketFallback(t *testing.T) {
+	dir := t.TempDir()
+	opts := Defaults()
+	opts.Sessions = 4
+	opts.MaxConcurrency = 64
+	opts.AllowManagementPaths = true
+	saved, err := buildSavedOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := Defaults()
+	if err := applySavedOptions(&loaded, saved); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Sessions != 4 || loaded.MaxConcurrency != 64 || !loaded.AllowManagementPaths {
+		t.Fatalf("loaded options = %+v", loaded)
+	}
+	// Explicit flag overrides saved option.
+	override := Defaults()
+	override.Sessions = 1
+	override.ExplicitFlags = map[string]bool{"sessions": true}
+	if err := applySavedOptions(&override, saved); err != nil {
+		t.Fatal(err)
+	}
+	if override.Sessions != 1 || override.MaxConcurrency != 64 {
+		t.Fatalf("override options = %+v", override)
+	}
+
+	// Long stateDir path (>100 bytes) falls back to a short runtime socket path.
+	longDir := filepath.Join(dir, strings.Repeat("a", 120))
+	sock := controlSocketPath(longDir)
+	if len(sock) > 96 {
+		t.Fatalf("controlSocketPath length = %d (%s), exceeds 96", len(sock), sock)
+	}
+}
+
+func TestCheckUpstreamDoesNotLeakQueryInError(t *testing.T) {
+	u, err := url.Parse("http://127.0.0.1:1/base?api_key=super-secret-query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	ok, detail := probeUpstream(t.Context(), tr, u)
+	if ok {
+		t.Fatal("expected unreachable upstream")
+	}
+	if strings.Contains(detail, "super-secret-query") {
+		t.Fatalf("probeUpstream leaked query string: %q", detail)
 	}
 }

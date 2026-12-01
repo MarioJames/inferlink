@@ -192,40 +192,71 @@ elapses.
 ### Command line
 
 ```
-inferlink connect --server <url> --token <code> --upstream <url> [flags]
-inferlink run [--state-dir <dir>] [flags]
-inferlink install [--state-dir <dir>]     # writes and enables a systemd unit running `run`
-inferlink status [--state-dir <dir>]
+inferlink connect --server <url> --token <code> --upstream <url> [-d] [--name <alias>] [flags]
+inferlink run [target] [flags]
+inferlink start [target | --all] [--log-file <path>]
+inferlink stop [target | --all]
+inferlink restart [target | --all] [--log-file <path>]
+inferlink list [--json]
+inferlink status [target] [--json] [--check]
+inferlink logs [target] [-n <lines>] [-f]
+inferlink install [target]                # writes and enables inferlink-<connectId>.service
+inferlink uninstall [target] [--purge]
+inferlink remove [target]                 # aliases: ls -> list, rm -> remove
+inferlink doctor [target] [--json]
+inferlink version                         # or --version / -v
 ```
 
-- `connect` pairs when the state dir has no identity, otherwise reuses it
-  (the token is ignored when its connectId equals the stored one; a different
-  connectId is an error that names `--state-dir`). `--server` and
-  `--upstream` given on the command line replace the stored values. Then it
-  runs like `run`.
-- State dir: `--state-dir`, default `/var/lib/inferlink` for root,
-  else `$XDG_STATE_HOME/inferlink` (`~/.local/state/inferlink` by default). Files, all
-  0600, written to a temp file and renamed: `state.json`, `key.pem` (PKCS#8
-  ECDSA P-256), `connector.lock` (flock held for the process lifetime; a
-  second process on the same dir exits with an error).
-- `state.json`: `{"version":1,"connectId","tenantId","server","upstream",
-  "certificate" (PEM),"caCertificate" (PEM),"ticketPublicKey" (PEM),
+- `connect` pairs when the resolved state dir has no identity, otherwise reuses
+  it (the token is ignored when its connectId equals the stored one; a different
+  connectId is an error that names `--state-dir`). The pairing token may be
+  supplied via `--token`, `--token-stdin`, or `INFERLINK_TOKEN` (cleared from
+  the process environment immediately after read). `--server`, `--upstream`,
+  `--name` and runtime flags are persisted in `state.json` so `run`, `start`,
+  `restart` and `systemd` units reuse them. Pass `-d`/`--daemon` to pair in the
+  foreground and launch a detached background `run` child (without the pairing
+  token on its command line), or `--pair-only` to persist state and exit.
+- State root and multi-instance layout: `--state-root` defaults to
+  `/var/lib/inferlink` for root, else `$XDG_STATE_HOME/inferlink`
+  (`~/.local/state/inferlink` by default). New tunnels are stored under
+  `<state-root>/tunnels/<connectId>/` and may be addressed by `--name` or
+  `connectId`. An explicit `--state-dir <dir>` overrides the multi-instance
+  layout, and a legacy flat `<state-root>/state.json` is automatically
+  recognized as `default`. Files, all 0600, written to a temp file and renamed:
+  `state.json`, `key.pem` (PKCS#8 ECDSA P-256, written only after pairing
+  succeeds; overwritten with zeros before deletion in `remove`),
+  `connector.lock` (flock + PID held for the process lifetime), `control.sock`
+  (0600 local Unix domain socket serving `GET /status` and `POST /stop` while
+  running, falling back to a short runtime directory if the path exceeds 96
+  bytes), and `daemon.log` / `daemon.log.1` (0600, 10 MiB rotation, daemon mode
+  only).
+- `state.json`: `{"version":1,"name"?,"connectId","tenantId","server","upstream",
+  "options"?,"certificate" (PEM),"caCertificate" (PEM),"ticketPublicKey" (PEM),
   "domain","fingerprint"}`.
 - Flags (with defaults): `--sessions 2`, `--max-concurrency 32`,
   `--queue-timeout 30s`, `--resume-window 60s`, `--resume-buffer 16MiB`
   (per request), `--resume-buffer-total 512MiB`, `--ca-file` (extra roots for
   the server's TLS), `--upstream-ca-file` (roots for an https upstream),
   `--allow-admin-paths` (off).
+- Zero business-data retention: neither `inferlink-relay` nor `inferlink`
+  persists request/response bodies, upstream credentials, or request paths/query
+  strings to disk or logs. HTTP server `ErrorLog` outputs on both sides emit
+  only sanitized control-plane events, and `resumeStore` zeroes response buffers
+  in memory (`clear`) before releasing them. Connector operational state
+  (`state.json`, `key.pem`) and control-plane logs (`daemon.log`) are persisted
+  normally.
 - Exit codes: 0 normal stop, 1 permanent failure (revoked, pairing rejected,
   bad flags), 75 retryable startup failure.
 
 ### Pairing
 
-1. Parse `--token` (`proto.ParseToken`). Generate the ECDSA P-256 key, build a
-   CSR (subject CN = connectId; the relay uses only the verified key).
-2. `POST <server>/v1/pair` with `proto.PairRequest`. Success → write state.
-   401 `PAIRING_INVALID`/`PAIRING_EXPIRED` → exit 1 with a message telling
-   the user to obtain a new command from the management client.
+1. Parse `--token` (`proto.ParseToken`). Generate the ECDSA P-256 key in memory,
+   build a CSR (subject CN = connectId; the relay uses only the verified key).
+2. `POST <server>/v1/pair` with `proto.PairRequest`. Verify the issued
+   certificate, then atomically write `key.pem` and `state.json` (failed pairing
+   leaves no orphan key or state files). 401 `PAIRING_INVALID`/`PAIRING_EXPIRED`
+   → exit 1 with a message telling the user to obtain a new command from the
+   management client.
 3. Print: connectId, fingerprint, upstream check result.
 
 ### Sessions

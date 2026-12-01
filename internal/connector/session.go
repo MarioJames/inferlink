@@ -39,11 +39,13 @@ func newSessionPool(c *connector, listener *tunnelListener) (*sessionPool, error
 
 func (p *sessionPool) count(delta int) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.ready += delta
-	if p.ready == p.connector.options.Sessions {
-		fmt.Fprintf(p.connector.out, "已连接  %d 条会话\n", p.ready)
+	ready := p.ready
+	if ready == p.connector.options.Sessions {
+		fmt.Fprintf(p.connector.out, "已连接  %d 条会话\n", ready)
 	}
+	p.mu.Unlock()
+	p.connector.setSessionsReady(ready)
 }
 
 func yamuxConfig() *yamux.Config {
@@ -91,20 +93,25 @@ func (p *sessionPool) maintain(parent context.Context) error {
 				return nil
 			}
 			var rejected *relayError
-			if errors.As(err, &rejected) && rejected.status == http.StatusUnauthorized {
-				switch rejected.code {
-				case proto.ErrRevoked:
-					return fmt.Errorf("连接器已被撤销 (%s)", rejected.code)
-				case proto.ErrCertInvalid:
-					if waitedForRenewal {
-						return fmt.Errorf("续期后证书仍被拒绝 (%s)", rejected.code)
+			if errors.As(err, &rejected) {
+				c.setLastError(rejected.code)
+				if rejected.status == http.StatusUnauthorized {
+					switch rejected.code {
+					case proto.ErrRevoked:
+						return fmt.Errorf("连接器已被撤销 (%s)", rejected.code)
+					case proto.ErrCertInvalid:
+						if waitedForRenewal {
+							return fmt.Errorf("续期后证书仍被拒绝 (%s)", rejected.code)
+						}
+						if err := c.renewIdentity(ctx, id); err != nil {
+							return fmt.Errorf("证书被拒绝且续期失败：%v", err)
+						}
+						waitedForRenewal = true
+						continue
 					}
-					if err := c.renewIdentity(ctx, id); err != nil {
-						return fmt.Errorf("证书被拒绝且续期失败：%v", err)
-					}
-					waitedForRenewal = true
-					continue
 				}
+			} else {
+				c.setLastError("CONNECT_FAILED")
 			}
 			c.log.Warn("中继会话连接失败", "error", err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -59,14 +60,31 @@ func (l *tunnelListener) acceptStreams(session *yamux.Session) {
 	}
 }
 
+type sanitizedConnectorLogWriter struct {
+	logger *slog.Logger
+}
+
+func (w sanitizedConnectorLogWriter) Write(p []byte) (int, error) {
+	// Never echo raw net/http error text that might include request lines or headers.
+	w.logger.Warn("隧道 HTTP 服务事件")
+	return len(p), nil
+}
+
 func (c *connector) serve(parent context.Context) error {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+
+	ctrl, err := startControlServer(c.options.StateDir, c.runtimeInfo, stop)
+	if err != nil {
+		c.log.Warn("本地控制接口启动失败", "error", err)
+	}
+	defer ctrl.Close()
+
 	listener := &tunnelListener{ctx: ctx, stop: stop, streams: make(chan net.Conn), tls: c.tlsConfig()}
 	proxy := newProxy(c)
 	server := &http.Server{
 		Handler: proxy, ReadHeaderTimeout: 30 * time.Second,
-		ErrorLog:     slog.NewLogLogger(c.log.Handler(), slog.LevelWarn),
+		ErrorLog:     log.New(sanitizedConnectorLogWriter{logger: c.log}, "", 0),
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
 	serveErr := make(chan error, 1)
@@ -95,7 +113,7 @@ func (c *connector) serve(parent context.Context) error {
 	workers.Go(func() { report(c.checkRenewal(ctx)) })
 
 	select {
-	case <-parent.Done():
+	case <-ctx.Done():
 	case err = <-fail:
 	case err = <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) || (errors.Is(err, net.ErrClosed) && ctx.Err() != nil) {

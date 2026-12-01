@@ -156,20 +156,15 @@ func verifyIssued(id *identity) error {
 	return nil
 }
 
-func pair(ctx context.Context, client *http.Client, server *url.URL, upstream, dir string, token proto.PairingToken) (*identity, error) {
+func pair(ctx context.Context, client *http.Client, server *url.URL, upstream, dir, name string, saved *SavedOptions, token proto.PairingToken) (*identity, error) {
 	key, err := readKey(dir)
+	generated := false
 	if errors.Is(err, os.ErrNotExist) {
 		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return nil, err
 		}
-		data, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			return nil, err
-		}
-		if err := atomicWrite(dir, "key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: data}), 0600); err != nil {
-			return nil, err
-		}
+		generated = true
 	} else if err != nil {
 		return nil, err
 	}
@@ -189,9 +184,11 @@ func pair(ctx context.Context, client *http.Client, server *url.URL, upstream, d
 		}
 		return nil, classifyIssue(err)
 	}
-	state := State{Version: 1, ConnectID: token.ConnectID, TenantID: token.TenantID,
-		Server: server.String(), Upstream: upstream, IssueResponse: result}
-	return saveIssuedIdentity(dir, state, key)
+	state := State{
+		Version: 1, Name: name, ConnectID: token.ConnectID, TenantID: token.TenantID,
+		Server: server.String(), Upstream: upstream, Options: saved, IssueResponse: result,
+	}
+	return saveIssuedIdentity(dir, state, key, generated)
 }
 
 func renew(ctx context.Context, client *http.Client, server *url.URL, dir string, old *identity) (*identity, error) {
@@ -214,16 +211,28 @@ func renew(ctx context.Context, client *http.Client, server *url.URL, dir string
 	}
 	state := old.state
 	state.IssueResponse = result
-	return saveIssuedIdentity(dir, state, old.key)
+	return saveIssuedIdentity(dir, state, old.key, false)
 }
 
-func saveIssuedIdentity(dir string, state State, key *ecdsa.PrivateKey) (*identity, error) {
+func saveIssuedIdentity(dir string, state State, key *ecdsa.PrivateKey, writeKey bool) (*identity, error) {
 	id, err := makeIdentity(state, key)
 	if err != nil {
 		return nil, err
 	}
 	if err := verifyIssued(id); err != nil {
 		return nil, err
+	}
+	if writeKey {
+		data, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			return nil, err
+		}
+		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: data})
+		defer clear(data)
+		defer clear(pemBytes)
+		if err := atomicWrite(dir, "key.pem", pemBytes, 0600); err != nil {
+			return nil, err
+		}
 	}
 	if err := writeState(dir, state); err != nil {
 		return nil, err

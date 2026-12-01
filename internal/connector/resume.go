@@ -223,6 +223,7 @@ func (s *resumeStore) remove(e *response) {
 
 func (s *resumeStore) releaseBuffer(e *response) {
 	s.used -= int64(len(e.buffer))
+	clear(e.buffer)
 	e.buffer = nil
 }
 

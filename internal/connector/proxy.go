@@ -142,6 +142,7 @@ func (p *proxy) readBody(entry *response, body io.ReadCloser) {
 	defer func() { <-p.gate }()
 	defer body.Close()
 	buf := make([]byte, 32<<10)
+	defer clear(buf)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 && !p.responses.append(entry, buf[:n]) {

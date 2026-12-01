@@ -40,10 +40,25 @@ curl -fsS http://127.0.0.1:9080/v1/tunnels \
   -d '{"owner":"example"}'
 ```
 
-Use the returned `serverUrl` and `token` to pair a connector.
+Use the returned `serverUrl` and `token` to pair a connector (add `-d` to run in
+the background and `--name` to label an instance on hosts running multiple
+upstreams).
 
 ```sh
-inferlink connect --server "$serverUrl" --token "$token" --upstream http://127.0.0.1:8000
+inferlink connect -d --name vllm --server "$serverUrl" --token "$token" --upstream http://127.0.0.1:8000
+inferlink list
+inferlink status vllm
+inferlink logs vllm -n 50
+inferlink doctor vllm
+```
+
+To manage the lifecycle on Linux hosts without or with systemd:
+
+```sh
+inferlink stop vllm && inferlink start vllm
+inferlink install vllm        # installs inferlink-<connectId>.service
+inferlink uninstall vllm      # removes systemd unit, keeps local state (--purge to delete)
+inferlink remove vllm         # stops, wipes key.pem and removes local state
 ```
 
 Send requests to the returned `baseURL` exactly as you would send them to the

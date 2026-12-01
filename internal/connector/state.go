@@ -13,18 +13,39 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
+var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+// SavedOptions persists non-secret runtime options inside state.json so run,
+// start, restart and systemd units reuse the parameters passed to connect.
+type SavedOptions struct {
+	Sessions             *int    `json:"sessions,omitempty"`
+	MaxConcurrency       *int    `json:"maxConcurrency,omitempty"`
+	QueueTimeout         *string `json:"queueTimeout,omitempty"`
+	ResumeWindow         *string `json:"resumeWindow,omitempty"`
+	ResumeBuffer         *int64  `json:"resumeBuffer,omitempty"`
+	ResumeBufferTotal    *int64  `json:"resumeBufferTotal,omitempty"`
+	CAFile               *string `json:"caFile,omitempty"`
+	UpstreamCAFile       *string `json:"upstreamCaFile,omitempty"`
+	AllowManagementPaths *bool   `json:"allowAdminPaths,omitempty"`
+}
+
 type State struct {
-	Version   int    `json:"version"`
-	ConnectID string `json:"connectId"`
-	TenantID  string `json:"tenantId"`
-	Server    string `json:"server"`
-	Upstream  string `json:"upstream"`
+	Version   int           `json:"version"`
+	Name      string        `json:"name,omitempty"`
+	ConnectID string        `json:"connectId"`
+	TenantID  string        `json:"tenantId"`
+	Server    string        `json:"server"`
+	Upstream  string        `json:"upstream"`
+	Options   *SavedOptions `json:"options,omitempty"`
 	proto.IssueResponse
 }
 
@@ -35,7 +56,15 @@ type identity struct {
 	ticketKey ed25519.PublicKey
 }
 
+func ValidName(name string) bool {
+	return namePattern.MatchString(name)
+}
+
 func DefaultStateDir() (string, error) {
+	return DefaultStateRoot()
+}
+
+func DefaultStateRoot() (string, error) {
 	if os.Geteuid() == 0 {
 		return "/var/lib/inferlink", nil
 	}
@@ -68,10 +97,29 @@ func lockState(dir string) (*os.File, error) {
 		lock.Close()
 		return nil, err
 	}
+	_ = lock.Truncate(0)
+	_, _ = lock.Seek(0, 0)
+	_, _ = fmt.Fprintf(lock, "%d\n", os.Getpid())
+	_ = lock.Sync()
 	return lock, nil
 }
 
+func readLockPID(dir string) int {
+	data, err := os.ReadFile(filepath.Join(dir, "connector.lock"))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
 func atomicWrite(dir, name string, contents []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
 	file, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
 		return err
@@ -99,6 +147,35 @@ func atomicWrite(dir, name string, contents []byte, mode os.FileMode) error {
 	}
 	defer parent.Close()
 	return parent.Sync()
+}
+
+// zeroAndRemove overwrites a sensitive file with zeros before unlinking it.
+func zeroAndRemove(path string) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		zeros := make([]byte, min(info.Size(), 64<<10))
+		remaining := info.Size()
+		for remaining > 0 {
+			chunk := zeros
+			if remaining < int64(len(chunk)) {
+				chunk = chunk[:remaining]
+			}
+			n, writeErr := f.Write(chunk)
+			if writeErr != nil || n == 0 {
+				break
+			}
+			remaining -= int64(n)
+		}
+		_ = f.Sync()
+		_ = f.Close()
+	}
+	return os.Remove(path)
 }
 
 func readState(dir string) (State, error) {
@@ -129,10 +206,12 @@ func readKey(dir string) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(data)
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "PRIVATE KEY" {
 		return nil, errors.New("key.pem 需要 PKCS#8 私钥")
 	}
+	defer clear(block.Bytes)
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
 		return nil, err
@@ -149,7 +228,10 @@ func makeIdentity(state State, key *ecdsa.PrivateKey) (*identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	cert, err := tls.X509KeyPair([]byte(state.Certificate), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+	defer clear(pkcs8)
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	defer clear(pemKey)
+	cert, err := tls.X509KeyPair([]byte(state.Certificate), pemKey)
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +263,91 @@ func makeIdentity(state State, key *ecdsa.PrivateKey) (*identity, error) {
 		return nil, errors.New("票据公钥需要 Ed25519")
 	}
 	return &identity{state: state, key: key, cert: cert, ticketKey: pub}, nil
+}
+
+func buildSavedOptions(opts Options) (*SavedOptions, error) {
+	saved := &SavedOptions{}
+	caFile := opts.CAFile
+	if caFile != "" {
+		abs, err := filepath.Abs(caFile)
+		if err != nil {
+			return nil, err
+		}
+		caFile = abs
+	}
+	upstreamCAFile := opts.UpstreamCAFile
+	if upstreamCAFile != "" {
+		abs, err := filepath.Abs(upstreamCAFile)
+		if err != nil {
+			return nil, err
+		}
+		upstreamCAFile = abs
+	}
+	sessions := opts.Sessions
+	maxConc := opts.MaxConcurrency
+	qt := opts.QueueTimeout.String()
+	rw := opts.ResumeWindow.String()
+	rb := opts.ResumeBuffer
+	rbt := opts.ResumeBufferTotal
+	allow := opts.AllowManagementPaths
+	saved.Sessions = &sessions
+	saved.MaxConcurrency = &maxConc
+	saved.QueueTimeout = &qt
+	saved.ResumeWindow = &rw
+	saved.ResumeBuffer = &rb
+	saved.ResumeBufferTotal = &rbt
+	saved.CAFile = &caFile
+	saved.UpstreamCAFile = &upstreamCAFile
+	saved.AllowManagementPaths = &allow
+	return saved, nil
+}
+
+// applySavedOptions merges persisted options into opts without overwriting flags
+// explicitly supplied by the user on the current command line.
+func applySavedOptions(opts *Options, saved *SavedOptions) error {
+	if saved == nil {
+		return nil
+	}
+	set := opts.ExplicitFlags
+	isExplicit := func(name string) bool {
+		return set != nil && set[name]
+	}
+	if !isExplicit("sessions") && saved.Sessions != nil {
+		opts.Sessions = *saved.Sessions
+	}
+	if !isExplicit("max-concurrency") && saved.MaxConcurrency != nil {
+		opts.MaxConcurrency = *saved.MaxConcurrency
+	}
+	if !isExplicit("queue-timeout") && saved.QueueTimeout != nil {
+		d, err := time.ParseDuration(*saved.QueueTimeout)
+		if err != nil {
+			return fmt.Errorf("state.json 中 queueTimeout 无效：%w", err)
+		}
+		opts.QueueTimeout = d
+	}
+	if !isExplicit("resume-window") && saved.ResumeWindow != nil {
+		d, err := time.ParseDuration(*saved.ResumeWindow)
+		if err != nil {
+			return fmt.Errorf("state.json 中 resumeWindow 无效：%w", err)
+		}
+		opts.ResumeWindow = d
+	}
+	if !isExplicit("resume-buffer") && saved.ResumeBuffer != nil {
+		opts.ResumeBuffer = *saved.ResumeBuffer
+	}
+	if !isExplicit("resume-buffer-total") && saved.ResumeBufferTotal != nil {
+		opts.ResumeBufferTotal = *saved.ResumeBufferTotal
+	}
+	if !isExplicit("ca-file") && saved.CAFile != nil {
+		opts.CAFile = *saved.CAFile
+	}
+	if !isExplicit("upstream-ca-file") && saved.UpstreamCAFile != nil {
+		opts.UpstreamCAFile = *saved.UpstreamCAFile
+	}
+	if !isExplicit("allow-admin-paths") && saved.AllowManagementPaths != nil {
+		opts.AllowManagementPaths = *saved.AllowManagementPaths
+	}
+	return nil
 }
 
 func parseURL(raw, option string) (*url.URL, error) {

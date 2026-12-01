@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -173,12 +174,12 @@ func Start(config Config) (*Server, error) {
 		tunnels: make(map[string]*tunnelSessions), connections: make(map[net.Conn]struct{}),
 	}
 	close(s.idle)
-	s.public = &http.Server{Handler: s.publicHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second}
-	s.internal = &http.Server{Handler: s.internalHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second}
+	s.public = &http.Server{Handler: s.publicHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, ErrorLog: sanitizedHTTPLogger(logger, "public")}
+	s.internal = &http.Server{Handler: s.internalHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, ErrorLog: sanitizedHTTPLogger(logger, "internal")}
 	s.tunnelTransport = &http.Transport{
 		DisableCompression: true, DisableKeepAlives: true, DialTLSContext: s.dialTunnel,
 	}
-	s.data = &http.Server{Handler: http.HandlerFunc(s.handleData), ReadHeaderTimeout: 5 * time.Second}
+	s.data = &http.Server{Handler: http.HandlerFunc(s.handleData), ReadHeaderTimeout: 5 * time.Second, ErrorLog: sanitizedHTTPLogger(logger, "data")}
 	public, data := s.publicListener, s.dataListener
 	if tlsConfig != nil {
 		public = tls.NewListener(public, tlsConfig)
@@ -297,4 +298,19 @@ func baseURLSuffix(domain, port string) string {
 		return "." + domain
 	}
 	return "." + net.JoinHostPort(domain, port)
+}
+
+type sanitizedLogWriter struct {
+	logger   *slog.Logger
+	listener string
+}
+
+func (w sanitizedLogWriter) Write(p []byte) (int, error) {
+	// Never echo raw net/http error text that might include request lines or headers.
+	w.logger.Warn("HTTP server event", "listener", w.listener)
+	return len(p), nil
+}
+
+func sanitizedHTTPLogger(logger *slog.Logger, listener string) *log.Logger {
+	return log.New(sanitizedLogWriter{logger: logger, listener: listener}, "", 0)
 }

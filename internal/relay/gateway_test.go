@@ -372,3 +372,19 @@ func TestBaseURLSuffixIncludesOnlyNonDefaultPort(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizedHTTPLoggerRedactsRawError(t *testing.T) {
+	var buf strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	httpLog := sanitizedHTTPLogger(logger, "data")
+	httpLog.Println("http: malformed request Authorization: Bearer secret-key-999 /v1/chat?secret_q=1")
+	out := buf.String()
+	if !strings.Contains(out, `"listener":"data"`) || !strings.Contains(out, `"HTTP server event"`) {
+		t.Fatalf("expected structured event log, got %q", out)
+	}
+	for _, secret := range []string{"secret-key-999", "secret_q", "Authorization"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("sanitizedHTTPLogger leaked %q in %q", secret, out)
+		}
+	}
+}

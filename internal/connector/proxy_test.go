@@ -357,3 +357,37 @@ func TestCompletedResponseCanResumeFromBeforeLastWrite(t *testing.T) {
 		t.Fatalf("resume HTTP %d, body %q, error %v", resumed.StatusCode, tail, err)
 	}
 }
+
+func TestResumeBufferZeroedOnRelease(t *testing.T) {
+	store := newResumeStore(50*time.Millisecond, 1024, 2048)
+	defer store.close()
+	a := store.begin("rid-zero", func() {})
+	if a == nil {
+		t.Fatal("begin returned nil")
+	}
+	payload := []byte("sensitive-inference-output-payload-1234567890")
+	if !store.append(a.entry, payload) {
+		t.Fatal("append failed")
+	}
+	// Alias the backing buffer before release to inspect memory after clear().
+	store.mu.Lock()
+	aliased := a.entry.buffer[:len(a.entry.buffer)]
+	store.mu.Unlock()
+	if !bytes.Equal(aliased, payload) {
+		t.Fatalf("buffer = %q, want %q", aliased, payload)
+	}
+	store.cancel("rid-zero")
+	store.active.Done()
+
+	for i, b := range aliased {
+		if b != 0 {
+			t.Fatalf("backing buffer byte %d = 0x%02x, want 0x00 after release", i, b)
+		}
+	}
+	store.mu.Lock()
+	used := store.used
+	store.mu.Unlock()
+	if used != 0 {
+		t.Fatalf("store.used = %d, want 0", used)
+	}
+}
