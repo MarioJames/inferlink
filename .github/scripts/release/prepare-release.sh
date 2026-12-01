@@ -4,13 +4,22 @@ set -euo pipefail
 TARGET_SHA="$(git rev-parse HEAD)"
 SHORT_SHA="$(git rev-parse --short=7 HEAD)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+STAMP="$(date -u +%Y%m%d)"
 
 EVENT_NAME="${GITHUB_EVENT_NAME:-workflow_dispatch}"
 REF_NAME="${GITHUB_REF_NAME:-}"
 CHANNEL="${INPUT_CHANNEL:-beta}"
 RAW_VERSION="${INPUT_VERSION:-}"
+ROLLING="false"
 
-if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]]; then
+if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == "main" ]]; then
+  TAG="latest"
+  VERSION="0.0.0-${STAMP}.${SHORT_SHA}"
+  CHANNEL="main"
+  PRERELEASE="false"
+  PUBLISH_LATEST="true"
+  ROLLING="true"
+elif [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]]; then
   TAG="$REF_NAME"
   VERSION="${TAG#v}"
   if [[ "$VERSION" == *-* ]]; then
@@ -47,7 +56,6 @@ else
         fi
         TAG="v${VERSION}"
       else
-        STAMP="$(date -u +%Y%m%d)"
         VERSION="0.0.0-beta.${STAMP}.${SHORT_SHA}"
         TAG="v${VERSION}"
       fi
@@ -70,4 +78,5 @@ fi
   echo "channel=${CHANNEL}"
   echo "prerelease=${PRERELEASE}"
   echo "publish_latest=${PUBLISH_LATEST}"
+  echo "rolling=${ROLLING}"
 } >> "${GITHUB_OUTPUT}"

@@ -1,9 +1,11 @@
 name: Release
 
-run-name: Release ${{ inputs.version || github.ref_name }} (${{ inputs.channel || 'tag' }})
+run-name: Release ${{ inputs.version || github.ref_name }} (${{ inputs.channel || github.event_name }})
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -37,7 +39,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: release-${{ inputs.version || github.ref_name }}
+  group: release-${{ inputs.version || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -56,6 +58,7 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       publish_latest: ${{ steps.meta.outputs.publish_latest }}
+      rolling: ${{ steps.meta.outputs.rolling }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,12 +78,13 @@ jobs:
             echo "- Tag: \`${{ steps.meta.outputs.tag }}\`"
             echo "- Version: \`${{ steps.meta.outputs.version }}\`"
             echo "- Channel: \`${{ steps.meta.outputs.channel }}\`"
+            echo "- Rolling: \`${{ steps.meta.outputs.rolling }}\`"
             echo "- Target SHA: \`${{ steps.meta.outputs.target_sha }}\`"
             echo "- Prerelease: \`${{ steps.meta.outputs.prerelease }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   verify:
-    name: Verify tests before release
+    name: Verify format, vet & race tests
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -94,8 +98,24 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Vet and race tests
+      - name: Cache Go build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Format, vet and race tests
         run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt found unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
           go vet ./...
           go test -race -count=1 ./...
 
@@ -128,6 +148,16 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: Cache Go build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-build-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-build-${{ matrix.os }}-${{ matrix.arch }}-
 
       - name: Build static binaries
         env:
@@ -251,9 +281,13 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate checksums
+      - name: Prepare install.sh and checksums
+        env:
+          REPO_NAME: ${{ github.repository }}
         run: |
           set -euo pipefail
+          sed "s|__INFERLINK_DEFAULT_REPO__|${REPO_NAME}|g" scripts/install.sh > dist/install.sh
+          chmod 0755 dist/install.sh
           (cd dist && sha256sum * > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
@@ -262,13 +296,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
+          ROLLING: ${{ needs.prepare.outputs.rolling }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
           CHANGELOG: ${{ inputs.changelog }}
           CHANGELOG_SUMMARY: ${{ inputs.changelog_summary }}
         run: |
           set -euo pipefail
+
+          # For rolling `latest` releases on main, move the tag to TARGET_SHA first.
+          if [ "$ROLLING" = "true" ]; then
+            if gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+              gh api --method PATCH "repos/${GH_REPO}/git/refs/tags/${TAG}" \
+                -f sha="$TARGET_SHA" -F force=true --silent
+            else
+              gh api --method POST "repos/${GH_REPO}/git/refs" \
+                -f ref="refs/tags/${TAG}" -f sha="$TARGET_SHA" --silent
+            fi
+          fi
+
           NOTES_ARGS=()
           if [ -n "$CHANGELOG" ] || [ -n "$CHANGELOG_SUMMARY" ]; then
             {
@@ -280,6 +330,22 @@ jobs:
                 echo "$CHANGELOG"
               fi
             } > release-notes.md
+            NOTES_ARGS=(--notes-file release-notes.md)
+          elif [ "$ROLLING" = "true" ]; then
+            SUBJECT="$(git log -1 --pretty=%s "$TARGET_SHA")"
+            cat > release-notes.md <<EOF
+          Rolling release built from \`main\`.
+
+          - Version: \`${VERSION}\`
+          - Commit: \`${SHORT_SHA}\` (${SUBJECT})
+          - Built at: \`${BUILD_DATE}\`
+
+          ### Quick install
+
+          \`\`\`sh
+          curl -fsSL https://github.com/${GH_REPO}/releases/download/${TAG}/install.sh | sh
+          \`\`\`
+          EOF
             NOTES_ARGS=(--notes-file release-notes.md)
           else
             NOTES_ARGS=(--generate-notes)
@@ -297,11 +363,11 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
-            gh release edit "$TAG" "${NOTES_ARGS[@]}" "${EXTRA_ARGS[@]}"
+            gh release edit "$TAG" --title "inferlink ${TAG} (${VERSION})" "${NOTES_ARGS[@]}" "${EXTRA_ARGS[@]}"
           else
             gh release create "$TAG" dist/* \
               --target "$TARGET_SHA" \
-              --title "inferlink $TAG" \
+              --title "inferlink ${TAG} (${VERSION})" \
               "${NOTES_ARGS[@]}" \
               "${EXTRA_ARGS[@]}"
           fi

@@ -17,7 +17,15 @@ passes whatever key the upstream expects.
 
 ## Get started
 
-Build the two programs and the deployment key generator.
+Install the latest `inferlink` connector binary from GitHub Releases (verifies `SHA256SUMS.txt` automatically):
+
+```sh
+curl -fsSL https://github.com/<owner>/<repo>/releases/download/latest/install.sh | sh
+# Private repository: pass GITHUB_TOKEN / GH_TOKEN
+# Custom mirror/proxy: pass --base-url https://dl.example.com/inferlink/latest
+```
+
+Or build the two programs and the deployment key generator from source.
 
 ```sh
 go build -o bin/ ./cmd/...
