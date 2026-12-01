@@ -2,6 +2,7 @@
 set -eu
 
 DEFAULT_REPO="__INFERLINK_DEFAULT_REPO__"
+DEFAULT_BASE_URL="__INFERLINK_DEFAULT_BASE_URL__"
 REPO="${INFERLINK_REPO:-}"
 VERSION="${INFERLINK_VERSION:-latest}"
 INSTALL_DIR="${INFERLINK_INSTALL_DIR:-}"
@@ -80,6 +81,10 @@ case "$DEFAULT_REPO" in
       REPO="$DEFAULT_REPO"
     fi
     ;;
+esac
+
+case "$DEFAULT_BASE_URL" in
+  ""|__INFERLINK_*) DEFAULT_BASE_URL="" ;;
 esac
 
 detect_os() {
@@ -206,6 +211,11 @@ if [ -n "$BASE_URL" ]; then
   echo "Downloading ${ASSET} from ${BASE_TRIMMED} ..."
   fetch_url "${BASE_TRIMMED}/${ASSET}" "$BIN_TMP"
   fetch_url "${BASE_TRIMMED}/SHA256SUMS.txt" "$SUMS_TMP"
+elif [ -n "$DEFAULT_BASE_URL" ]; then
+  DL_BASE="${DEFAULT_BASE_URL%/}/${VERSION}"
+  echo "Downloading ${ASSET} from ${DL_BASE} ..."
+  fetch_url "${DL_BASE}/${ASSET}" "$BIN_TMP"
+  fetch_url "${DL_BASE}/SHA256SUMS.txt" "$SUMS_TMP"
 else
   if [ -z "$REPO" ]; then
     echo "Repository not specified. Pass --repo <owner/repo> or --base-url <url>." >&2

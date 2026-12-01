@@ -353,3 +353,106 @@ jobs:
               "${NOTES_ARGS[@]}" \
               "${EXTRA_ARGS[@]}"
           fi
+
+  publish-s3:
+    name: Publish binaries & install.sh to S3/TOS
+    needs: [prepare, build-binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+
+      - name: Upload to S3/TOS
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ vars.S3_REGION || secrets.S3_REGION || 'us-east-1' }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          S3_BUCKET: ${{ vars.S3_BUCKET || secrets.S3_BUCKET }}
+          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || secrets.S3_ENDPOINT }}
+          S3_PREFIX: ${{ vars.S3_PREFIX || secrets.S3_PREFIX || 'inferlink' }}
+          DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL || secrets.DOWNLOAD_BASE_URL }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
+          ROLLING: ${{ needs.prepare.outputs.rolling }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$S3_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "S3/TOS credentials or bucket not configured; skipping object-storage publish."
+            exit 0
+          fi
+
+          PREFIX="${S3_PREFIX:-inferlink}"
+          PREFIX="${PREFIX#/}"
+          PREFIX="${PREFIX%/}"
+          BASE_URL="${DOWNLOAD_BASE_URL%/}"
+
+          sed \
+            -e "s|__INFERLINK_DEFAULT_REPO__|${REPO_NAME}|g" \
+            -e "s|__INFERLINK_DEFAULT_BASE_URL__|${BASE_URL}|g" \
+            scripts/install.sh > dist/install.sh
+          chmod 0755 dist/install.sh
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+          ENDPOINT_ARGS=()
+          if [ -n "$S3_ENDPOINT" ]; then
+            ENDPOINT_ARGS=(--endpoint-url "$S3_ENDPOINT")
+          fi
+
+          upload_dir() {
+            local target_prefix="$1"
+            local cache_ctrl="$2"
+            for file in dist/*; do
+              [ -f "$file" ] || continue
+              local name
+              name="$(basename "$file")"
+              local extra=()
+              if [ "$name" = "install.sh" ]; then
+                extra=(--content-type "text/x-shellscript; charset=utf-8")
+              elif [ "$name" = "SHA256SUMS.txt" ]; then
+                extra=(--content-type "text/plain; charset=utf-8")
+              fi
+              aws s3 cp "$file" "s3://${S3_BUCKET}/${target_prefix}/${name}" \
+                --cache-control "$cache_ctrl" \
+                "${extra[@]}" \
+                "${ENDPOINT_ARGS[@]}"
+            done
+          }
+
+          if [ "$ROLLING" = "true" ]; then
+            CACHE_CTRL="public, max-age=60"
+          else
+            CACHE_CTRL="public, max-age=31536000, immutable"
+          fi
+
+          upload_dir "${PREFIX}/${TAG}" "$CACHE_CTRL"
+
+          if [ "$PUBLISH_LATEST" = "true" ]; then
+            if [ "$TAG" != "latest" ]; then
+              upload_dir "${PREFIX}/latest" "public, max-age=60"
+            fi
+            aws s3 cp dist/install.sh "s3://${S3_BUCKET}/${PREFIX}/install.sh" \
+              --content-type "text/x-shellscript; charset=utf-8" \
+              --cache-control "public, max-age=60" \
+              "${ENDPOINT_ARGS[@]}"
+          fi
+
+          if [ -n "$BASE_URL" ]; then
+            {
+              echo "## Object Storage Distribution"
+              echo
+              echo "- Installer: \`curl -fsSL ${BASE_URL}/install.sh | sh\`"
+              echo "- Assets: \`${BASE_URL}/${TAG}/\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
