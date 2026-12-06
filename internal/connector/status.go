@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -19,28 +20,29 @@ import (
 )
 
 type InstanceStatus struct {
-	Name           string     `json:"name,omitempty"`
-	ConnectID      string     `json:"connectId"`
-	Domain         string     `json:"domain,omitempty"`
-	Server         string     `json:"server,omitempty"`
-	Upstream       string     `json:"upstream,omitempty"`
-	Fingerprint    string     `json:"fingerprint,omitempty"`
-	StateDir       string     `json:"stateDir"`
-	Running        bool       `json:"running"`
-	Mode           string     `json:"mode,omitempty"`
-	PID            int        `json:"pid,omitempty"`
-	StartedAt      *time.Time `json:"startedAt,omitempty"`
-	SessionsReady  int        `json:"sessionsReady"`
-	SessionsTarget int        `json:"sessionsTarget"`
-	LastError      string     `json:"lastError,omitempty"`
-	LogFile        string     `json:"logFile,omitempty"`
-	CertExpiresAt  *time.Time `json:"certExpiresAt,omitempty"`
-	CertDaysLeft   int        `json:"certDaysLeft"`
-	SystemdUnit    string     `json:"systemdUnit,omitempty"`
-	SystemdActive  bool       `json:"systemdActive,omitempty"`
-	RelayReachable *bool      `json:"relayReachable,omitempty"`
-	UpstreamOK     *bool      `json:"upstreamOk,omitempty"`
-	UpstreamDetail string     `json:"upstreamDetail,omitempty"`
+	Name           string         `json:"name,omitempty"`
+	ConnectID      string         `json:"connectId"`
+	Domain         string         `json:"domain,omitempty"`
+	Server         string         `json:"server,omitempty"`
+	Upstream       string         `json:"upstream,omitempty"`
+	Fingerprint    string         `json:"fingerprint,omitempty"`
+	StateDir       string         `json:"stateDir"`
+	Running        bool           `json:"running"`
+	Mode           string         `json:"mode,omitempty"`
+	PID            int            `json:"pid,omitempty"`
+	StartedAt      *time.Time     `json:"startedAt,omitempty"`
+	SessionsReady  int            `json:"sessionsReady"`
+	SessionsTarget int            `json:"sessionsTarget"`
+	LastError      string         `json:"lastError,omitempty"`
+	LogFile        string         `json:"logFile,omitempty"`
+	CertExpiresAt  *time.Time     `json:"certExpiresAt,omitempty"`
+	CertDaysLeft   int            `json:"certDaysLeft"`
+	SystemdUnit    string         `json:"systemdUnit,omitempty"`
+	SystemdActive  bool           `json:"systemdActive,omitempty"`
+	RelayReachable *bool          `json:"relayReachable,omitempty"`
+	UpstreamOK     *bool          `json:"upstreamOk,omitempty"`
+	UpstreamDetail string         `json:"upstreamDetail,omitempty"`
+	UpstreamProbe  *UpstreamProbe `json:"upstreamProbe,omitempty"`
 }
 
 func Status(dir string, out io.Writer) error {
@@ -198,9 +200,11 @@ func Inspect(ctx context.Context, dir string, check bool) (InstanceStatus, error
 			if tlsCfg, err := clientTLS(opts.UpstreamCAFile, false); err == nil {
 				tr := &http.Transport{Proxy: nil, DisableCompression: true, TLSClientConfig: tlsCfg}
 				defer tr.CloseIdleConnections()
-				ok, detail := probeUpstream(ctx, tr, u)
+				p := ProbeUpstreamDetailed(ctx, tr, u)
+				info.UpstreamProbe = &p
+				ok := p.State == "ready"
 				info.UpstreamOK = &ok
-				info.UpstreamDetail = detail
+				info.UpstreamDetail = p.Detail
 			}
 		}
 	}
@@ -213,20 +217,28 @@ func findInstalledUnitSimple(dir, connectID string) (string, string, bool) {
 }
 
 func List(ctx context.Context, root string, jsonOut bool, out io.Writer) error {
+	return ListWithOptions(ctx, root, jsonOut, false, out)
+}
+
+func ListWithOptions(ctx context.Context, root string, jsonOut, check bool, out io.Writer) error {
 	refs, err := DiscoverInstances(root)
 	if err != nil {
 		return err
 	}
 	items := make([]InstanceStatus, 0, len(refs))
-	for _, ref := range refs {
-		info, err := Inspect(ctx, ref.Dir, false)
-		if err != nil {
-			continue
+	if check {
+		items = append(items, inspectInstancesConcurrently(ctx, refs)...)
+	} else {
+		for _, ref := range refs {
+			info, err := Inspect(ctx, ref.Dir, false)
+			if err != nil {
+				continue
+			}
+			if info.Name == "" && ref.Legacy {
+				info.Name = "default"
+			}
+			items = append(items, info)
 		}
-		if info.Name == "" && ref.Legacy {
-			info.Name = "default"
-		}
-		items = append(items, info)
 	}
 	if jsonOut {
 		enc := json.NewEncoder(out)
@@ -278,6 +290,48 @@ func List(ctx context.Context, root string, jsonOut bool, out io.Writer) error {
 			name, it.ConnectID, statusCol, mode, pid, certLeft, it.Upstream)
 	}
 	return tw.Flush()
+}
+
+const listProbeConcurrency = 8
+
+// inspectInstancesConcurrently probes discovered instances with a bounded
+// worker pool and preserves the discovery order of the results.
+func inspectInstancesConcurrently(ctx context.Context, refs []InstanceRef) []InstanceStatus {
+	results := make([]*InstanceStatus, len(refs))
+	indexes := make(chan int, len(refs))
+	for i := range refs {
+		indexes <- i
+	}
+	close(indexes)
+
+	workers := min(len(refs), listProbeConcurrency)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for index := range indexes {
+				ref := refs[index]
+				info, err := Inspect(ctx, ref.Dir, true)
+				if err != nil {
+					continue
+				}
+				if info.Name == "" && ref.Legacy {
+					info.Name = "default"
+				}
+				results[index] = &info
+			}
+		}()
+	}
+	wg.Wait()
+
+	items := make([]InstanceStatus, 0, len(refs))
+	for _, info := range results {
+		if info != nil {
+			items = append(items, *info)
+		}
+	}
+	return items
 }
 
 func parseCertNotAfter(certPEM string) time.Time {

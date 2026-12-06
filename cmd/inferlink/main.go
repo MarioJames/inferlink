@@ -58,7 +58,10 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		fmt.Fprint(out, usage)
 		return 0
 	}
-	if args[0] == "--version" || args[0] == "-v" || args[0] == "version" {
+	if isVersionInvocation(args[0]) {
+		if jsonFlagRequested(args[1:]) {
+			return emitJSONResult(out, currentVersionInfo())
+		}
 		fmt.Fprintf(out, "inferlink %s (commit=%s, built=%s, %s/%s, %s)\n",
 			version, commit, buildDate, runtime.GOOS, runtime.GOARCH, runtime.Version())
 		return 0
@@ -74,20 +77,33 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	switch subcommand {
 	case "connect", "run", "start", "stop", "restart", "list", "status", "logs", "install", "uninstall", "remove", "doctor":
 	default:
+		if jsonFlagRequested(args[1:]) {
+			return emitCLIError(out, invalidArgsError(fmt.Sprintf("未知子命令 %q", args[0])))
+		}
 		fmt.Fprintf(errOut, "未知子命令 %q\n%s", args[0], usage)
 		return 1
 	}
 
+	jsonRequested := jsonFlagRequested(args[1:])
 	log := slog.New(slog.NewTextHandler(errOut, nil))
 	defaultRoot, err := connector.DefaultStateRoot()
 	if err != nil {
+		if jsonRequested {
+			return emitCLIError(out, newCLIError(codeCommandFailed, "无法确定默认状态目录："+err.Error(), hintCommandFailed))
+		}
 		log.Error("无法确定默认状态目录", "error", err)
 		return 1
 	}
 
 	options := connector.Defaults()
 	flags := flag.NewFlagSet(subcommand, flag.ContinueOnError)
-	flags.SetOutput(errOut)
+	if jsonRequested {
+		// Flag errors are reported through the JSON envelope below instead of
+		// mixing plain text into stderr.
+		flags.SetOutput(io.Discard)
+	} else {
+		flags.SetOutput(errOut)
+	}
 	flags.Usage = func() {
 		fmt.Fprintf(flags.Output(), "用法：inferlink %s [实例] [选项]\n", subcommand)
 		flags.PrintDefaults()
@@ -146,10 +162,10 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	if subcommand == "start" || subcommand == "stop" || subcommand == "restart" {
 		flags.BoolVar(&allTargets, "all", false, "对本机全部已配对实例执行操作")
 	}
-	if subcommand == "list" || subcommand == "status" || subcommand == "doctor" {
+	if subcommand != "run" && subcommand != "logs" {
 		flags.BoolVar(&jsonOut, "json", false, "以 JSON 格式输出结果")
 	}
-	if subcommand == "status" {
+	if subcommand == "list" || subcommand == "status" {
 		flags.BoolVar(&checkProbe, "check", false, "主动探测中继与上游可达性")
 	}
 	if subcommand == "uninstall" {
@@ -176,6 +192,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		if jsonRequested {
+			return emitCLIError(out, newCLIError(codeInvalidArgs, err.Error(), hintInvalidArgs))
+		}
 		return 1
 	}
 
@@ -185,48 +204,65 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	})
 	options.ExplicitFlags = explicit
 
+	if jsonOut {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	if stateRoot == "" {
-		log.Error("命令参数无效：--state-root 不能为空")
-		return 1
+		return reportCommandError(invalidArgsError("--state-root 不能为空"), jsonOut, out, log, "命令参数无效：--state-root 不能为空")
 	}
 
 	switch subcommand {
 	case "list":
 		if len(positionals) != 0 {
-			log.Error("list 不接受位置参数")
-			return 1
+			return reportCommandError(invalidArgsError("list 不接受位置参数"), jsonOut, out, log, "list 不接受位置参数")
 		}
-		err = connector.List(ctx, stateRoot, jsonOut, out)
+		err = connector.ListWithOptions(ctx, stateRoot, jsonOut, checkProbe, out)
 
 	case "connect":
 		if len(positionals) != 0 {
-			log.Error("connect 不接受位置参数")
-			return 1
+			return reportCommandError(invalidArgsError("connect 不接受位置参数"), jsonOut, out, log, "connect 不接受位置参数")
 		}
 		if daemon && options.PairOnly {
-			log.Error("--daemon 与 --pair-only 不能同时使用")
-			return 1
+			return reportCommandError(invalidArgsError("--daemon 与 --pair-only 不能同时使用"), jsonOut, out, log, "--daemon 与 --pair-only 不能同时使用")
+		}
+		if jsonOut && !daemon && !options.PairOnly {
+			return reportCommandError(invalidArgsError("--json 需要与 --daemon 或 --pair-only 一起使用"), true, out, log, "")
 		}
 		if err = resolveConnectToken(&options, tokenStdin, in); err != nil {
-			log.Error("获取配对码失败", "error", err)
-			return 1
+			return reportCommandError(invalidArgsError("获取配对码失败："+err.Error()), jsonOut, out, log, "获取配对码失败", "error", err)
 		}
 		if options.Server == "" || options.Token == "" || options.Upstream == "" {
-			log.Error("connect 需要 --server、--token（或 --token-stdin / INFERLINK_TOKEN）和 --upstream")
-			return 1
+			return reportCommandError(invalidArgsError("connect 需要 --server、--token（或 --token-stdin / INFERLINK_TOKEN）和 --upstream"), jsonOut, out, log, "connect 需要 --server、--token（或 --token-stdin / INFERLINK_TOKEN）和 --upstream")
 		}
 		token, parseErr := proto.ParseToken(options.Token)
 		if parseErr != nil {
-			log.Error("配对码无效", "error", parseErr)
-			return 1
+			return reportCommandError(invalidArgsError("配对码无效："+parseErr.Error()), jsonOut, out, log, "配对码无效", "error", parseErr)
 		}
 		dir, resolveErr := connector.ResolveConnectDir(stateRoot, stateDir, token.ConnectID, options.Name)
 		if resolveErr != nil {
-			log.Error("无法确定实例目录", "error", resolveErr)
-			return 1
+			return reportCommandError(invalidArgsError("无法确定实例目录："+resolveErr.Error()), jsonOut, out, log, "无法确定实例目录", "error", resolveErr)
 		}
 		options.StateDir = dir
-		if daemon {
+		if jsonOut {
+			runOut := io.Discard
+			runLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+			if daemon {
+				pairOpts := options
+				pairOpts.PairOnly = true
+				if err = connector.Run(ctx, pairOpts, true, runOut, runLog); err == nil {
+					err = connector.StartDaemon(ctx, options.StateDir, logFile, runOut)
+				}
+			} else {
+				err = connector.Run(ctx, options, true, runOut, runLog)
+			}
+			if err == nil {
+				info, inspectErr := connector.Inspect(ctx, options.StateDir, false)
+				if inspectErr != nil {
+					return reportCommandError(fmt.Errorf("连接成功但无法读取实例状态：%w", inspectErr), true, out, log, "")
+				}
+				return emitJSONResult(out, connectResultFromStatus(info))
+			}
+		} else if daemon {
 			pairOpts := options
 			pairOpts.PairOnly = true
 			if err = connector.Run(ctx, pairOpts, true, out, log); err == nil {
@@ -237,41 +273,57 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		}
 
 	case "run":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, false, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				log.Error("尚未配对任何实例，请先运行 inferlink connect")
-				return 1
+				return reportCommandError(targetResolveError(resolveErr), false, out, log, "尚未配对任何实例，请先运行 inferlink connect")
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(resolveErr, false, out, log, "无法定位实例", "error", resolveErr)
 		}
 		options.StateDir = dir
 		err = runInstance(ctx, options, out, errOut)
 
-	case "start":
-		err = runLifecycleTarget(ctx, stateRoot, stateDir, positionals, allTargets, func(dir string) error {
-			return connector.StartDaemon(ctx, dir, logFile, out)
-		})
-
-	case "stop":
-		err = runLifecycleTarget(ctx, stateRoot, stateDir, positionals, allTargets, func(dir string) error {
-			return connector.Stop(ctx, dir, out, errOut)
-		})
-
-	case "restart":
-		err = runLifecycleTarget(ctx, stateRoot, stateDir, positionals, allTargets, func(dir string) error {
-			return connector.Restart(ctx, dir, logFile, out, errOut)
-		})
+	case "start", "stop", "restart":
+		if jsonOut {
+			result, runErrs, fatalErr := runLifecycleJSON(ctx, subcommand, stateRoot, stateDir, positionals, allTargets, logFile)
+			if fatalErr != nil {
+				return emitCLIError(out, fatalErr)
+			}
+			result.OK = len(runErrs) == 0
+			if !result.OK && !allTargets {
+				return emitCLIError(out, runErrs[0])
+			}
+			if writeErr := writeJSON(out, result); writeErr != nil {
+				return 1
+			}
+			if !result.OK {
+				return 1
+			}
+			return 0
+		}
+		switch subcommand {
+		case "start":
+			err = runLifecycleTarget(ctx, stateRoot, stateDir, positionals, allTargets, func(dir string) error {
+				return connector.StartDaemon(ctx, dir, logFile, out)
+			})
+		case "stop":
+			err = runLifecycleTarget(ctx, stateRoot, stateDir, positionals, allTargets, func(dir string) error {
+				return connector.Stop(ctx, dir, out, errOut)
+			})
+		case "restart":
+			err = runLifecycleTarget(ctx, stateRoot, stateDir, positionals, allTargets, func(dir string) error {
+				return connector.Restart(ctx, dir, logFile, out, errOut)
+			})
+		}
 
 	case "status":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, jsonOut, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
@@ -283,96 +335,242 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 				}
 				return 0
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "无法定位实例", "error", resolveErr)
 		}
 		err = connector.StatusWithOptions(ctx, dir, jsonOut, checkProbe, out)
 
 	case "logs":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, false, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				log.Error("尚未配对任何实例")
-				return 1
+				return reportCommandError(targetResolveError(resolveErr), false, out, log, "尚未配对任何实例")
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(resolveErr, false, out, log, "无法定位实例", "error", resolveErr)
 		}
 		err = connector.Logs(ctx, dir, logLines, logFollow, out, errOut)
 
 	case "install":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, jsonOut, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				log.Error("尚未配对任何实例，请先运行 inferlink connect")
-				return 1
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例，请先运行 inferlink connect")
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+		}
+		if jsonOut {
+			outcome, installErr := connector.InstallWithOutcome(ctx, dir, io.Discard, io.Discard)
+			if installErr != nil {
+				return emitCLIError(out, installErr)
+			}
+			return emitJSONResult(out, InstallResult{
+				OK:        true,
+				ConnectID: outcome.ConnectID,
+				StateDir:  outcome.StateDir,
+				Unit:      outcome.Unit,
+				UnitPath:  outcome.UnitPath,
+				Enabled:   outcome.Enabled,
+			})
 		}
 		err = connector.Install(ctx, dir, out, errOut)
 
 	case "uninstall":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, jsonOut, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				log.Error("尚未配对任何实例")
-				return 1
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例")
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+		}
+		if jsonOut {
+			outcome, uninstallErr := connector.UninstallWithOutcome(ctx, dir, purge, localOnly, io.Discard, io.Discard)
+			if uninstallErr != nil {
+				return emitCLIError(out, uninstallErr)
+			}
+			return emitJSONResult(out, UninstallResult{
+				OK:             true,
+				ConnectID:      outcome.ConnectID,
+				StateDir:       outcome.StateDir,
+				Unit:           outcome.Unit,
+				UnitPath:       outcome.UnitPath,
+				RemovedUnit:    outcome.RemovedUnit,
+				Purged:         outcome.Purged,
+				RemoteUnpaired: outcome.RemoteUnpaired,
+			})
 		}
 		err = connector.Uninstall(ctx, dir, purge, localOnly, out, errOut)
 
 	case "remove":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, jsonOut, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				log.Error("尚未配对任何实例")
-				return 1
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例")
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+		}
+		if jsonOut {
+			outcome, removeErr := connector.RemoveWithOutcome(ctx, dir, localOnly, io.Discard, io.Discard)
+			if removeErr != nil {
+				return emitCLIError(out, removeErr)
+			}
+			return emitJSONResult(out, RemoveResult{
+				OK:             true,
+				ConnectID:      outcome.ConnectID,
+				StateDir:       outcome.StateDir,
+				RemoteUnpaired: outcome.RemoteUnpaired,
+				LocalOnly:      outcome.LocalOnly,
+				Removed:        outcome.Removed,
+			})
 		}
 		err = connector.Remove(ctx, dir, localOnly, out, errOut)
 
 	case "doctor":
-		target, ok := singleTarget(positionals, log)
-		if !ok {
-			return 1
+		target, targetErr := singleTarget(positionals)
+		if targetErr != nil {
+			return reportCommandError(targetErr, jsonOut, out, log, targetErr.Error())
 		}
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				log.Error("尚未配对任何实例")
-				return 1
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例")
 			}
-			log.Error("无法定位实例", "error", resolveErr)
-			return 1
+			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
 		}
 		err = connector.Doctor(ctx, dir, jsonOut, out)
+		if jsonOut {
+			// Doctor always emits its full report, even when it finds failures.
+			// Do not append a second JSON document or plain-text log line.
+			if err != nil {
+				return connector.ExitCode(err)
+			}
+			return 0
+		}
 	}
 
 	if err != nil {
+		if jsonOut {
+			return emitCLIError(out, err)
+		}
 		log.Error("连接器命令失败", "error", err)
 	}
 	return connector.ExitCode(err)
+}
+
+// reportCommandError emits the JSON error envelope in --json mode, or the
+// command's original plain-text log line otherwise.
+func reportCommandError(err error, jsonOut bool, out io.Writer, log *slog.Logger, plainMessage string, plainArgs ...any) int {
+	if jsonOut {
+		return emitCLIError(out, err)
+	}
+	log.Error(plainMessage, plainArgs...)
+	return connector.ExitCode(err)
+}
+
+// runLifecycleJSON executes start/stop/restart for one target or all instances
+// without mixing any connector text into stdout, and returns one structured
+// result per attempted instance.
+func runLifecycleJSON(ctx context.Context, action, stateRoot, stateDir string, positionals []string, all bool, logFile string) (LifecycleResult, []error, error) {
+	result := LifecycleResult{Action: action, Results: []LifecycleItemResult{}}
+	var dirs []string
+	if all {
+		if len(positionals) != 0 || stateDir != "" {
+			return result, nil, invalidArgsError("--all 不能与实例名称或 --state-dir 同时使用")
+		}
+		refs, err := connector.DiscoverInstances(stateRoot)
+		if err != nil {
+			return result, nil, err
+		}
+		if len(refs) == 0 {
+			return result, nil, newCLIError(codeNotFound, "本机暂无已配对实例", hintNotFound)
+		}
+		for _, ref := range refs {
+			dirs = append(dirs, ref.Dir)
+		}
+	} else {
+		if len(positionals) > 1 {
+			return result, nil, invalidArgsError("最多只接受一个实例参数")
+		}
+		target := ""
+		if len(positionals) == 1 {
+			target = positionals[0]
+		}
+		dir, err := connector.ResolveTarget(stateRoot, stateDir, target)
+		if err != nil {
+			return result, nil, targetResolveError(err)
+		}
+		dirs = append(dirs, dir)
+	}
+
+	var runErrs []error
+	for _, dir := range dirs {
+		item := LifecycleItemResult{StateDir: dir}
+		before, inspectErr := connector.Inspect(ctx, dir, false)
+		if inspectErr == nil {
+			item.ConnectID = before.ConnectID
+			item.Name = before.Name
+			item.StateDir = before.StateDir
+			item.Unit = before.SystemdUnit
+		}
+		var opErr error
+		switch action {
+		case "start":
+			opErr = connector.StartDaemon(ctx, dir, logFile, io.Discard)
+		case "stop":
+			opErr = connector.Stop(ctx, dir, io.Discard, io.Discard)
+		case "restart":
+			opErr = connector.Restart(ctx, dir, logFile, io.Discard, io.Discard)
+		}
+		if opErr != nil {
+			item.Status = "failed"
+			item.Error = classifyCLIError(opErr)
+			result.Results = append(result.Results, item)
+			runErrs = append(runErrs, opErr)
+			continue
+		}
+		if after, err := connector.Inspect(ctx, dir, false); err == nil {
+			item.ConnectID = after.ConnectID
+			item.Name = after.Name
+			item.StateDir = after.StateDir
+			item.PID = after.PID
+			item.SessionsReady = after.SessionsReady
+			item.SessionsTarget = after.SessionsTarget
+			if after.SystemdUnit != "" {
+				item.Unit = after.SystemdUnit
+			}
+		}
+		switch action {
+		case "start":
+			item.Status = "started"
+			item.Message = "已在后台启动"
+		case "stop":
+			item.Status = "stopped"
+			if before.Running {
+				item.Message = "已停止"
+			} else {
+				item.Message = "未运行"
+			}
+		case "restart":
+			item.Status = "restarted"
+			item.Message = "已重启"
+		}
+		result.Results = append(result.Results, item)
+	}
+	return result, runErrs, nil
 }
 
 func runInstance(ctx context.Context, options connector.Options, out, errOut io.Writer) error {
@@ -453,15 +651,39 @@ func resolveConnectToken(options *connector.Options, fromStdin bool, in io.Reade
 	return nil
 }
 
-func singleTarget(positionals []string, log *slog.Logger) (string, bool) {
+func singleTarget(positionals []string) (string, error) {
 	if len(positionals) > 1 {
-		log.Error("最多只接受一个实例参数")
-		return "", false
+		return "", invalidArgsError("最多只接受一个实例参数")
 	}
 	if len(positionals) == 1 {
-		return positionals[0], true
+		return positionals[0], nil
 	}
-	return "", true
+	return "", nil
+}
+
+func isVersionInvocation(arg string) bool {
+	return arg == "--version" || arg == "-v" || arg == "version"
+}
+
+// jsonFlagRequested reports whether --json is actually enabled in args, so
+// failures before flag parsing can still honor the JSON contract.
+func jsonFlagRequested(args []string) bool {
+	for _, arg := range args {
+		name, value := arg, ""
+		if i := strings.IndexByte(name, '='); i >= 0 {
+			name, value = name[:i], name[i+1:]
+		}
+		if name != "--json" && name != "-json" {
+			continue
+		}
+		if value == "" {
+			return true
+		}
+		if enabled, err := strconv.ParseBool(value); err == nil && enabled {
+			return true
+		}
+	}
+	return false
 }
 
 func runLifecycleTarget(ctx context.Context, stateRoot, stateDir string, positionals []string, all bool, fn func(dir string) error) error {

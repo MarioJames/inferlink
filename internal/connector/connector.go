@@ -3,7 +3,6 @@ package connector
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -355,44 +354,6 @@ func (c *connector) checkUpstream(ctx context.Context) {
 }
 
 func probeUpstream(ctx context.Context, transport *http.Transport, upstream *url.URL) (bool, string) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	display := *upstream
-	display.RawQuery, display.ForceQuery = "", false
-	path := "/v1/models"
-	for {
-		target := appendPath(upstream, path, path)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-		if err != nil {
-			return false, fmt.Sprintf("%s：无法创建探测请求", display.String())
-		}
-		resp, err := transport.RoundTrip(req)
-		if err != nil {
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
-				err = urlErr.Err
-			}
-			return false, fmt.Sprintf("%s：%s", display.String(), err)
-		}
-		if resp.StatusCode == http.StatusNotFound && path == "/v1/models" {
-			resp.Body.Close()
-			path = "/api/tags"
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			resp.Body.Close()
-			return false, fmt.Sprintf("%s：GET %s %d", display.String(), path, resp.StatusCode)
-		}
-		var models struct {
-			Data   []json.RawMessage `json:"data"`
-			Models []json.RawMessage `json:"models"`
-		}
-		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&models)
-		resp.Body.Close()
-		count := ""
-		if err == nil && (models.Data != nil || models.Models != nil) {
-			count = fmt.Sprintf("（%d 个模型）", len(models.Data)+len(models.Models))
-		}
-		return true, fmt.Sprintf("%s  GET %s %d%s", display.String(), path, resp.StatusCode, count)
-	}
+	p := ProbeUpstreamDetailed(ctx, transport, upstream)
+	return p.State == "ready", p.Detail
 }

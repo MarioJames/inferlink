@@ -17,6 +17,18 @@ import (
 
 const daemonReadyTimeout = 15 * time.Second
 
+// ErrAlreadyRunning marks StartDaemon rejections caused by an instance lock
+// that is already held by a running connector.
+var ErrAlreadyRunning = errors.New("实例已在运行中")
+
+type alreadyRunningError struct{ label string }
+
+func (e alreadyRunningError) Error() string {
+	return fmt.Sprintf("实例 %s 已在运行中", e.label)
+}
+
+func (e alreadyRunningError) Is(target error) bool { return target == ErrAlreadyRunning }
+
 // ReadyMessage is sent once by a daemon child over INFERLINK_READY_FD.
 type ReadyMessage struct {
 	OK             bool   `json:"ok"`
@@ -83,7 +95,7 @@ func StartDaemon(ctx context.Context, stateDir, logFile string, out io.Writer) e
 		return err
 	}
 	if running {
-		return fmt.Errorf("实例 %s 已在运行中", displayID(state))
+		return alreadyRunningError{label: displayID(state)}
 	}
 
 	logPath := logFile

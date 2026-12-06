@@ -201,19 +201,19 @@ elapses.
 ### Command line
 
 ```
-inferlink connect --server <url> --token <code> --upstream <url> [-d] [--name <alias>] [flags]
+inferlink connect --server <url> --token <code> --upstream <url> [-d] [--pair-only] [--name <alias>] [--json] [flags]
 inferlink run [target] [flags]
-inferlink start [target | --all] [--log-file <path>]
-inferlink stop [target | --all]
-inferlink restart [target | --all] [--log-file <path>]
-inferlink list [--json]
-inferlink status [target] [--json] [--check]
+inferlink start [target | --all] [--log-file <path>] [--json]
+inferlink stop [target | --all] [--json]
+inferlink restart [target | --all] [--log-file <path>] [--json]
+inferlink list [--check] [--json]
+inferlink status [target] [--check] [--json]
 inferlink logs [target] [-n <lines>] [-f]
-inferlink install [target]                # writes and enables inferlink-<connectId>.service
-inferlink uninstall [target] [--purge] [--local-only]
-inferlink remove [target] [--local-only]  # aliases: ls -> list, rm -> remove
+inferlink install [target] [--json]       # writes and enables inferlink-<connectId>.service
+inferlink uninstall [target] [--purge] [--local-only] [--json]
+inferlink remove [target] [--local-only] [--json]  # aliases: ls -> list, rm -> remove
 inferlink doctor [target] [--json]
-inferlink version                         # or --version / -v
+inferlink version [--json]                # or --version / -v
 ```
 
 - `connect` pairs when the resolved state dir has no identity, otherwise reuses
@@ -254,6 +254,22 @@ inferlink version                         # or --version / -v
   in memory (`clear`) before releasing them. Connector operational state
   (`state.json`, `key.pem`) and control-plane logs (`daemon.log`) are persisted
   normally.
+- `--json` is supported by `version`, `connect`, `start`, `stop`, `restart`,
+  `install`, `uninstall`, `remove`, `list`, `status` and `doctor`, and emits a
+  single JSON object on stdout. Failures use the unified envelope
+  `{"ok":false,"error":{"code","message","retryable","hint"}}` and keep exit
+  code 1/75; `connect --json` requires `--daemon` or `--pair-only`. `logs` stays
+  a plain line stream. Every command schema is defined in
+  [docs/cli-json-contract.md](docs/cli-json-contract.md).
+- `list --check` probes the relay health and upstream of every instance
+  concurrently; `status --check` does the same for one instance. Alongside the
+  legacy `relayReachable`, `upstreamOk` and `upstreamDetail` fields, a completed
+  probe carries structured `upstreamProbe`: `state` (`ready`, `starting`,
+  `unreachable`, `auth_required`, `error`), `reason`, `engine` (`vllm`,
+  `sglang`, `ollama`, `lmstudio`, `openai_compatible`, `unknown`), `models`,
+  `latencyMs`, `endpoint`, HTTP `status`, `detail` and `checkedAt`.
+  `upstreamOk` remains `true` iff `state` is `ready`. `doctor --json` embeds the
+  same object. See [docs/cli-json-contract.md](docs/cli-json-contract.md).
 - Exit codes: 0 normal stop, 1 permanent failure (revoked, pairing rejected,
   bad flags), 75 retryable startup failure.
 

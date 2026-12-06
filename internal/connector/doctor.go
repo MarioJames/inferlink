@@ -20,11 +20,12 @@ type DoctorCheck struct {
 }
 
 type DoctorReport struct {
-	StateDir  string        `json:"stateDir"`
-	ConnectID string        `json:"connectId,omitempty"`
-	Name      string        `json:"name,omitempty"`
-	OK        bool          `json:"ok"`
-	Checks    []DoctorCheck `json:"checks"`
+	StateDir      string         `json:"stateDir"`
+	ConnectID     string         `json:"connectId,omitempty"`
+	Name          string         `json:"name,omitempty"`
+	OK            bool           `json:"ok"`
+	Checks        []DoctorCheck  `json:"checks"`
+	UpstreamProbe *UpstreamProbe `json:"upstreamProbe,omitempty"`
 }
 
 // Doctor runs read-only diagnostics on a paired connector instance: identity
@@ -112,15 +113,23 @@ func Doctor(ctx context.Context, stateDir string, jsonOut bool, out io.Writer) e
 	} else {
 		tr := &http.Transport{Proxy: nil, DisableCompression: true, TLSClientConfig: tlsCfg}
 		defer tr.CloseIdleConnections()
-		ok, detail := probeUpstream(ctx, tr, u)
-		if ok {
-			add("upstream", "ok", detail)
-		} else {
-			add("upstream", "fail", detail)
-		}
+		p := ProbeUpstreamDetailed(ctx, tr, u)
+		report.UpstreamProbe = &p
+		add("upstream", doctorUpstreamStatus(p.State), p.Detail)
 	}
 
 	return emitDoctorReport(report, jsonOut, out)
+}
+
+func doctorUpstreamStatus(state string) string {
+	switch state {
+	case "ready":
+		return "ok"
+	case "auth_required", "starting":
+		return "warn"
+	default:
+		return "fail"
+	}
 }
 
 func emitDoctorReport(report DoctorReport, jsonOut bool, out io.Writer) error {
