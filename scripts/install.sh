@@ -3,6 +3,7 @@ set -eu
 
 DEFAULT_REPO="__INFERLINK_DEFAULT_REPO__"
 DEFAULT_BASE_URL="__INFERLINK_DEFAULT_BASE_URL__"
+DEFAULT_RELEASE="__INFERLINK_DEFAULT_RELEASE__"
 REPO="${INFERLINK_REPO:-}"
 VERSION="${INFERLINK_VERSION:-latest}"
 INSTALL_DIR="${INFERLINK_INSTALL_DIR:-}"
@@ -153,7 +154,7 @@ fetch_url() {
   accept="${3:-}"
   if [ "$HTTP_TOOL" = "curl" ]; then
     set -- -fsSL -o "$out"
-    if [ -n "$TOKEN" ]; then
+    if [ -n "$accept" ] && [ -n "$TOKEN" ]; then
       set -- "$@" -H "Authorization: Bearer $TOKEN"
     fi
     if [ -n "$accept" ]; then
@@ -162,7 +163,7 @@ fetch_url() {
     curl "$@" "$url"
   else
     set -- -q -O "$out"
-    if [ -n "$TOKEN" ]; then
+    if [ -n "$accept" ] && [ -n "$TOKEN" ]; then
       set -- "$@" --header="Authorization: Bearer $TOKEN"
     fi
     if [ -n "$accept" ]; then
@@ -212,7 +213,18 @@ if [ -n "$BASE_URL" ]; then
   fetch_url "${BASE_TRIMMED}/${ASSET}" "$BIN_TMP"
   fetch_url "${BASE_TRIMMED}/SHA256SUMS.txt" "$SUMS_TMP"
 elif [ -n "$DEFAULT_BASE_URL" ]; then
-  DL_BASE="${DEFAULT_BASE_URL%/}/${VERSION}"
+  RELEASE="$VERSION"
+  if [ "$RELEASE" = "latest" ]; then
+    RELEASE="$DEFAULT_RELEASE"
+  fi
+  RELEASE="${RELEASE#v}"
+  case "$RELEASE" in
+    ""|[!0-9A-Za-z]*|*[!0-9A-Za-z._-]*)
+      echo "Invalid release version: $RELEASE" >&2
+      exit 1
+      ;;
+  esac
+  DL_BASE="${DEFAULT_BASE_URL%/}/releases/v${RELEASE}"
   echo "Downloading ${ASSET} from ${DL_BASE} ..."
   fetch_url "${DL_BASE}/${ASSET}" "$BIN_TMP"
   fetch_url "${DL_BASE}/SHA256SUMS.txt" "$SUMS_TMP"
