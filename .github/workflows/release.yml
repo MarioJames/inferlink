@@ -36,7 +36,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 concurrency:
   group: release-${{ inputs.version || github.ref }}
@@ -149,18 +148,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           COMMIT: ${{ needs.prepare.outputs.short_sha }}
           BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
-          WITH_RELAY: ${{ matrix.with_relay }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          SUFFIX="${GOOS}-${GOARCH}"
-          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
-          go build -trimpath -ldflags="${LDFLAGS}" -o "dist/inferlink-${SUFFIX}" ./cmd/inferlink
-          if [ "$WITH_RELAY" = "true" ]; then
-            go build -trimpath -ldflags="-s -w" -o "dist/inferlink-relay-${SUFFIX}" ./cmd/inferlink-relay
-            go build -trimpath -ldflags="-s -w" -o "dist/inferlink-keygen-${SUFFIX}" ./cmd/inferlink-keygen
-          fi
-          ls -lh dist/
+        run: bash ./.github/scripts/release/build-binaries.sh dist "$GOOS/$GOARCH"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -169,86 +157,9 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  build-docker:
-    name: Build & push Docker (${{ matrix.target }})
-    needs: [prepare, verify]
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - target: relay
-            image_name: inferlink-relay
-          - target: connector
-            image_name: inferlink
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.target_sha }}
-
-      - name: Resolve registry and image tags
-        id: registry
-        env:
-          DOCKER_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
-          DOCKER_IMAGE_PREFIX: ${{ secrets.DOCKER_IMAGE_PREFIX }}
-          IMAGE_NAME: ${{ matrix.image_name }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
-          PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
-        run: |
-          set -euo pipefail
-          REGISTRY="${DOCKER_REGISTRY:-ghcr.io}"
-          if [ -n "$DOCKER_IMAGE_PREFIX" ]; then
-            PREFIX="${DOCKER_IMAGE_PREFIX%/}"
-          else
-            OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-            PREFIX="${REGISTRY}/${OWNER_LOWER}"
-          fi
-          IMAGE="${PREFIX}/${IMAGE_NAME}"
-          {
-            echo "registry=${REGISTRY}"
-            echo "image=${IMAGE}"
-            echo "tags<<EOF"
-            echo "${IMAGE}:${VERSION}"
-            echo "${IMAGE}:sha-${SHORT_SHA}"
-            if [ "$PUBLISH_LATEST" = "true" ]; then
-              echo "${IMAGE}:latest"
-            elif [ "$CHANNEL" = "beta" ]; then
-              echo "${IMAGE}:beta"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ steps.registry.outputs.registry }}
-          username: ${{ secrets.DOCKER_USERNAME || github.actor }}
-          password: ${{ secrets.DOCKER_PASSWORD || secrets.GITHUB_TOKEN }}
-
-      - name: Build and push multi-arch image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          target: ${{ matrix.target }}
-          push: true
-          platforms: linux/amd64,linux/arm64
-          build-args: |
-            VERSION=${{ needs.prepare.outputs.version }}
-            COMMIT=${{ needs.prepare.outputs.short_sha }}
-            BUILD_DATE=${{ needs.prepare.outputs.build_date }}
-          tags: ${{ steps.registry.outputs.tags }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare, build-binaries, build-docker]
+    needs: [prepare, build-binaries]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -352,109 +263,4 @@ jobs:
               --title "inferlink ${TAG} (${VERSION})" \
               "${NOTES_ARGS[@]}" \
               "${EXTRA_ARGS[@]}"
-          fi
-
-  publish-s3:
-    name: Publish binaries & install.sh to S3/TOS
-    needs: [prepare, build-binaries]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.target_sha }}
-
-      - name: Download binary artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: binaries-*
-          path: dist
-          merge-multiple: true
-
-      - name: Upload to S3/TOS
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ vars.S3_REGION || secrets.S3_REGION || 'us-east-1' }}
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          S3_BUCKET: ${{ vars.S3_BUCKET || secrets.S3_BUCKET }}
-          S3_ENDPOINT: ${{ vars.S3_ENDPOINT || secrets.S3_ENDPOINT }}
-          S3_PREFIX: ${{ vars.S3_PREFIX || secrets.S3_PREFIX || 'inferlink' }}
-          S3_ADDRESSING_STYLE: ${{ vars.S3_ADDRESSING_STYLE || 'virtual' }}
-          DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL || secrets.DOWNLOAD_BASE_URL }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          PUBLISH_LATEST: ${{ needs.prepare.outputs.publish_latest }}
-          ROLLING: ${{ needs.prepare.outputs.rolling }}
-          REPO_NAME: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ -z "$S3_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
-            echo "S3/TOS credentials or bucket not configured; skipping object-storage publish."
-            exit 0
-          fi
-
-          PREFIX="${S3_PREFIX:-inferlink}"
-          PREFIX="${PREFIX#/}"
-          PREFIX="${PREFIX%/}"
-          BASE_URL="${DOWNLOAD_BASE_URL%/}"
-
-          sed \
-            -e "s|__INFERLINK_DEFAULT_REPO__|${REPO_NAME}|g" \
-            -e "s|__INFERLINK_DEFAULT_BASE_URL__|${BASE_URL}|g" \
-            scripts/install.sh > dist/install.sh
-          chmod 0755 dist/install.sh
-          (cd dist && sha256sum * > SHA256SUMS.txt)
-
-          ENDPOINT_ARGS=()
-          if [ -n "$S3_ENDPOINT" ]; then
-            ENDPOINT_ARGS=(--endpoint-url "$S3_ENDPOINT")
-            aws configure set default.s3.addressing_style "$S3_ADDRESSING_STYLE"
-          fi
-
-          upload_dir() {
-            local target_prefix="$1"
-            local cache_ctrl="$2"
-            for file in dist/*; do
-              [ -f "$file" ] || continue
-              local name
-              name="$(basename "$file")"
-              local extra=()
-              if [ "$name" = "install.sh" ]; then
-                extra=(--content-type "text/x-shellscript; charset=utf-8")
-              elif [ "$name" = "SHA256SUMS.txt" ]; then
-                extra=(--content-type "text/plain; charset=utf-8")
-              fi
-              aws s3 cp "$file" "s3://${S3_BUCKET}/${target_prefix}/${name}" \
-                --cache-control "$cache_ctrl" \
-                "${extra[@]}" \
-                "${ENDPOINT_ARGS[@]}"
-            done
-          }
-
-          if [ "$ROLLING" = "true" ]; then
-            CACHE_CTRL="public, max-age=60"
-          else
-            CACHE_CTRL="public, max-age=31536000, immutable"
-          fi
-
-          upload_dir "${PREFIX}/${TAG}" "$CACHE_CTRL"
-
-          if [ "$PUBLISH_LATEST" = "true" ]; then
-            if [ "$TAG" != "latest" ]; then
-              upload_dir "${PREFIX}/latest" "public, max-age=60"
-            fi
-            aws s3 cp dist/install.sh "s3://${S3_BUCKET}/${PREFIX}/install.sh" \
-              --content-type "text/x-shellscript; charset=utf-8" \
-              --cache-control "public, max-age=60" \
-              "${ENDPOINT_ARGS[@]}"
-          fi
-
-          if [ -n "$BASE_URL" ]; then
-            {
-              echo "## Object Storage Distribution"
-              echo
-              echo "- Installer: \`curl -fsSL ${BASE_URL}/install.sh | sh\`"
-              echo "- Assets: \`${BASE_URL}/${TAG}/\`"
-            } >> "$GITHUB_STEP_SUMMARY"
           fi

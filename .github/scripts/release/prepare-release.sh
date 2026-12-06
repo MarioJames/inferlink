@@ -3,8 +3,10 @@ set -euo pipefail
 
 TARGET_SHA="$(git rev-parse HEAD)"
 SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-STAMP="$(date -u +%Y%m%d)"
+# Repeat builds of the same release must produce the same embedded timestamp.
+BUILD_DATE="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+STAMP="${BUILD_DATE%%T*}"
+STAMP="${STAMP//-/}"
 
 EVENT_NAME="${GITHUB_EVENT_NAME:-workflow_dispatch}"
 REF_NAME="${GITHUB_REF_NAME:-}"
