@@ -225,6 +225,10 @@ inferlink version [--json]                # or --version / -v
   `restart` and `systemd` units reuse them. Pass `-d`/`--daemon` to pair in the
   foreground and launch a detached background `run` child (without the pairing
   token on its command line), or `--pair-only` to persist state and exit.
+- After the detached connection is ready on Linux with systemd, an interactive
+  foreground terminal offers to enable its service. The default answer keeps
+  the detached connection. The prompt reads from the controlling terminal,
+  independently of `--token-stdin`. JSON and non-interactive calls skip it.
 - State root and multi-instance layout: `--state-root` defaults to
   `/var/lib/inferlink` for root, else `$XDG_STATE_HOME/inferlink`
   (`~/.local/state/inferlink` by default). New tunnels are stored under
