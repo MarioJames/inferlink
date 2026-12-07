@@ -268,6 +268,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			if err = connector.Run(ctx, pairOpts, true, out, log); err == nil {
 				err = connector.StartDaemon(ctx, options.StateDir, logFile, out)
 			}
+			if err == nil {
+				err = offerAutostart(ctx, options.StateDir, logFile, out, errOut)
+			}
 		} else {
 			err = connector.Run(ctx, options, true, out, log)
 		}

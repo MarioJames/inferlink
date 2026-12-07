@@ -70,6 +70,12 @@ inferlink uninstall vllm      # removes systemd unit, keeps local state (--purge
 inferlink remove vllm         # unpairs on relay, stops, wipes key.pem and removes local state (--local-only to skip relay)
 ```
 
+After an interactive `inferlink connect -d` succeeds on Linux with systemd,
+the terminal offers to install the connection as a service. Accepting enables
+automatic startup. System services start at boot, and user services normally
+start at sign-in. Skipping keeps the detached connection running. JSON and
+non-interactive calls skip the question.
+
 The CLI exposes a stable `--json` contract for agents and the desktop app:
 `version`, `connect`, `start`, `stop`, `restart`, `install`, `uninstall`,
 `remove`, `list`, `status` and `doctor` write machine-readable output and share
