@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
@@ -42,7 +43,7 @@ func (p *sessionPool) count(delta int) {
 	p.ready += delta
 	ready := p.ready
 	if ready == p.connector.options.Sessions {
-		fmt.Fprintf(p.connector.out, "已连接  %d 条会话\n", ready)
+		fmt.Fprint(p.connector.out, i18n.T("conn.connected_sessions", ready))
 	}
 	p.mu.Unlock()
 	p.connector.setSessionsReady(ready)
@@ -98,13 +99,13 @@ func (p *sessionPool) maintain(parent context.Context) error {
 				if rejected.status == http.StatusUnauthorized {
 					switch rejected.code {
 					case proto.ErrRevoked:
-						return fmt.Errorf("连接器已被撤销 (%s)", rejected.code)
+						return i18n.Errorf("conn.revoked", rejected.code)
 					case proto.ErrCertInvalid:
 						if waitedForRenewal {
-							return fmt.Errorf("续期后证书仍被拒绝 (%s)", rejected.code)
+							return i18n.Errorf("conn.cert_still_rejected", rejected.code)
 						}
 						if err := c.renewIdentity(ctx, id); err != nil {
-							return fmt.Errorf("证书被拒绝且续期失败：%v", err)
+							return i18n.Errorf("conn.cert_renew_failed", err)
 						}
 						waitedForRenewal = true
 						continue
@@ -113,7 +114,7 @@ func (p *sessionPool) maintain(parent context.Context) error {
 			} else {
 				c.setLastError("CONNECT_FAILED")
 			}
-			c.log.Warn("中继会话连接失败", "error", err)
+			c.log.Warn(i18n.T("conn.session_failed"), "error", err)
 		}
 		delay := time.Duration(float64(backoff) * (0.8 + mathrand.Float64()*0.4))
 		var rejected *relayError
@@ -154,11 +155,11 @@ func (p *sessionPool) dial(ctx context.Context, id *identity) (*yamux.Session, <
 			defer resp.Body.Close()
 			return nil, nil, readRelayError(resp)
 		}
-		return nil, nil, errors.New("无法建立中继 WebSocket 会话")
+		return nil, nil, errors.New(i18n.T("conn.ws_failed"))
 	}
 	if ws.Subprotocol() != proto.WebSocketSubprotocol {
 		ws.CloseNow()
-		return nil, nil, errors.New("中继未协商隧道 WebSocket 子协议")
+		return nil, nil, errors.New(i18n.T("conn.ws_no_subprotocol"))
 	}
 	conn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	ws.SetReadLimit(2 << 20)

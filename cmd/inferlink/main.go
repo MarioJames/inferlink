@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/MarioJames/inferlink/internal/connector"
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -26,27 +27,6 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `inferlink 私有推理连接器
-
-用法：
-  inferlink connect --server <url> --token <code> --upstream <url> [-d] [--name <别名>] [选项]
-  inferlink run [实例] [选项]
-  inferlink start [实例 | --all] [选项]
-  inferlink stop [实例 | --all]
-  inferlink restart [实例 | --all] [选项]
-  inferlink list [--json]
-  inferlink status [实例] [--json] [--check]
-  inferlink logs [实例] [-n <行数>] [-f]
-  inferlink install [实例]
-  inferlink uninstall [实例] [--purge] [--local-only]
-  inferlink remove [实例] [--local-only]
-  inferlink doctor [实例] [--json]
-  inferlink version
-
-别名：ls -> list，rm -> remove
-输入 inferlink <子命令> --help 查看详细选项。
-`
-
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -54,8 +34,9 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
+	i18n.Set(cliLanguage(args))
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		fmt.Fprint(out, usage)
+		fmt.Fprint(out, i18n.T("cli.usage"))
 		return 0
 	}
 	if isVersionInvocation(args[0]) {
@@ -78,9 +59,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	case "connect", "run", "start", "stop", "restart", "list", "status", "logs", "install", "uninstall", "remove", "doctor":
 	default:
 		if jsonFlagRequested(args[1:]) {
-			return emitCLIError(out, invalidArgsError(fmt.Sprintf("未知子命令 %q", args[0])))
+			return emitCLIError(out, invalidArgsError(i18n.T("cli.unknown_subcommand", args[0])))
 		}
-		fmt.Fprintf(errOut, "未知子命令 %q\n%s", args[0], usage)
+		fmt.Fprintf(errOut, "%s\n%s", i18n.T("cli.unknown_subcommand", args[0]), i18n.T("cli.usage"))
 		return 1
 	}
 
@@ -89,9 +70,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	defaultRoot, err := connector.DefaultStateRoot()
 	if err != nil {
 		if jsonRequested {
-			return emitCLIError(out, newCLIError(codeCommandFailed, "无法确定默认状态目录："+err.Error(), hintCommandFailed))
+			return emitCLIError(out, newCLIError(codeCommandFailed, i18n.T("cli.no_default_root_err", err.Error()), hintCommandFailed))
 		}
-		log.Error("无法确定默认状态目录", "error", err)
+		log.Error(i18n.T("cli.no_default_root"), "error", err)
 		return 1
 	}
 
@@ -105,7 +86,7 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		flags.SetOutput(errOut)
 	}
 	flags.Usage = func() {
-		fmt.Fprintf(flags.Output(), "用法：inferlink %s [实例] [选项]\n", subcommand)
+		fmt.Fprint(flags.Output(), i18n.T("cli.subcommand_usage", subcommand))
 		flags.PrintDefaults()
 	}
 
@@ -124,61 +105,61 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		logFollow  bool
 	)
 
-	flags.StringVar(&stateRoot, "state-root", defaultRoot, "多实例状态根目录")
+	flags.StringVar(&stateRoot, "state-root", defaultRoot, i18n.T("flag.state_root"))
 	if subcommand != "list" {
-		flags.StringVar(&stateDir, "state-dir", "", "指定单个连接器状态目录（覆盖多实例默认路径）")
+		flags.StringVar(&stateDir, "state-dir", "", i18n.T("flag.state_dir"))
 	}
 
 	if subcommand == "connect" {
-		flags.StringVar(&options.Server, "server", "", "中继服务器 URL（必填）")
-		flags.StringVar(&options.Token, "token", "", "配对码（也可通过 --token-stdin 或 INFERLINK_TOKEN 提供）")
-		flags.BoolVar(&tokenStdin, "token-stdin", false, "从标准输入读取配对码")
-		flags.StringVar(&options.Upstream, "upstream", "", "上游 URL（必填）")
-		flags.StringVar(&options.Name, "name", "", "本地实例别名（用于 list/status/stop 等命令）")
-		flags.BoolVar(&daemon, "daemon", false, "配对完成后转入后台守护运行")
-		flags.BoolVar(&daemon, "d", false, "等同于 --daemon")
-		flags.BoolVar(&options.PairOnly, "pair-only", false, "仅配对并写入状态，不常驻运行")
-		flags.StringVar(&logFile, "log-file", "", "后台守护模式的日志文件路径")
+		flags.StringVar(&options.Server, "server", "", i18n.T("flag.server"))
+		flags.StringVar(&options.Token, "token", "", i18n.T("flag.token"))
+		flags.BoolVar(&tokenStdin, "token-stdin", false, i18n.T("flag.token_stdin"))
+		flags.StringVar(&options.Upstream, "upstream", "", i18n.T("flag.upstream"))
+		flags.StringVar(&options.Name, "name", "", i18n.T("flag.name"))
+		flags.BoolVar(&daemon, "daemon", false, i18n.T("flag.daemon"))
+		flags.BoolVar(&daemon, "d", false, i18n.T("flag.same_as", "--daemon"))
+		flags.BoolVar(&options.PairOnly, "pair-only", false, i18n.T("flag.pair_only"))
+		flags.StringVar(&logFile, "log-file", "", i18n.T("flag.log_file"))
 	}
 	if subcommand == "run" {
-		flags.StringVar(&options.Server, "server", "", "覆盖已保存的中继服务器 URL")
-		flags.StringVar(&options.Upstream, "upstream", "", "覆盖已保存的上游 URL")
-		flags.StringVar(&options.Name, "name", "", "设置或更新本地实例别名")
+		flags.StringVar(&options.Server, "server", "", i18n.T("flag.run_server"))
+		flags.StringVar(&options.Upstream, "upstream", "", i18n.T("flag.run_upstream"))
+		flags.StringVar(&options.Name, "name", "", i18n.T("flag.run_name"))
 	}
 	if subcommand == "connect" || subcommand == "run" {
-		flags.IntVar(&options.Sessions, "sessions", options.Sessions, "保持的中继会话数")
-		flags.IntVar(&options.MaxConcurrency, "max-concurrency", options.MaxConcurrency, "上游并发请求上限")
-		flags.DurationVar(&options.QueueTimeout, "queue-timeout", options.QueueTimeout, "并发队列等待时间")
-		flags.DurationVar(&options.ResumeWindow, "resume-window", options.ResumeWindow, "断线后的续传窗口")
-		flags.Var(byteSize{&options.ResumeBuffer}, "resume-buffer", "单个请求的续传缓冲上限")
-		flags.Var(byteSize{&options.ResumeBufferTotal}, "resume-buffer-total", "所有请求的续传缓冲上限")
-		flags.StringVar(&options.CAFile, "ca-file", "", "中继 TLS 的额外根证书文件")
-		flags.StringVar(&options.UpstreamCAFile, "upstream-ca-file", "", "HTTPS 上游的根证书文件")
-		flags.BoolVar(&options.AllowManagementPaths, "allow-admin-paths", false, "允许访问上游管理路径")
+		flags.IntVar(&options.Sessions, "sessions", options.Sessions, i18n.T("flag.sessions"))
+		flags.IntVar(&options.MaxConcurrency, "max-concurrency", options.MaxConcurrency, i18n.T("flag.max_concurrency"))
+		flags.DurationVar(&options.QueueTimeout, "queue-timeout", options.QueueTimeout, i18n.T("flag.queue_timeout"))
+		flags.DurationVar(&options.ResumeWindow, "resume-window", options.ResumeWindow, i18n.T("flag.resume_window"))
+		flags.Var(byteSize{&options.ResumeBuffer}, "resume-buffer", i18n.T("flag.resume_buffer"))
+		flags.Var(byteSize{&options.ResumeBufferTotal}, "resume-buffer-total", i18n.T("flag.resume_total"))
+		flags.StringVar(&options.CAFile, "ca-file", "", i18n.T("flag.ca_file"))
+		flags.StringVar(&options.UpstreamCAFile, "upstream-ca-file", "", i18n.T("flag.upstream_ca"))
+		flags.BoolVar(&options.AllowManagementPaths, "allow-admin-paths", false, i18n.T("flag.allow_admin"))
 	}
 	if subcommand == "start" || subcommand == "restart" {
-		flags.StringVar(&logFile, "log-file", "", "后台守护模式的日志文件路径")
+		flags.StringVar(&logFile, "log-file", "", i18n.T("flag.log_file"))
 	}
 	if subcommand == "start" || subcommand == "stop" || subcommand == "restart" {
-		flags.BoolVar(&allTargets, "all", false, "对本机全部已配对实例执行操作")
+		flags.BoolVar(&allTargets, "all", false, i18n.T("flag.all"))
 	}
 	if subcommand != "run" && subcommand != "logs" {
-		flags.BoolVar(&jsonOut, "json", false, "以 JSON 格式输出结果")
+		flags.BoolVar(&jsonOut, "json", false, i18n.T("flag.json"))
 	}
 	if subcommand == "list" || subcommand == "status" {
-		flags.BoolVar(&checkProbe, "check", false, "主动探测中继与上游可达性")
+		flags.BoolVar(&checkProbe, "check", false, i18n.T("flag.check"))
 	}
 	if subcommand == "uninstall" {
-		flags.BoolVar(&purge, "purge", false, "卸载服务后同时删除本地状态目录")
+		flags.BoolVar(&purge, "purge", false, i18n.T("flag.purge"))
 	}
 	if subcommand == "remove" || subcommand == "uninstall" {
-		flags.BoolVar(&localOnly, "local-only", false, "仅清理本地状态，不向中继发送解绑请求")
+		flags.BoolVar(&localOnly, "local-only", false, i18n.T("flag.local_only"))
 	}
 	if subcommand == "logs" {
-		flags.IntVar(&logLines, "lines", 50, "显示末尾日志行数")
-		flags.IntVar(&logLines, "n", 50, "等同于 --lines")
-		flags.BoolVar(&logFollow, "follow", false, "持续跟踪新日志输出")
-		flags.BoolVar(&logFollow, "f", false, "等同于 --follow")
+		flags.IntVar(&logLines, "lines", 50, i18n.T("flag.lines"))
+		flags.IntVar(&logLines, "n", 50, i18n.T("flag.same_as", "--lines"))
+		flags.BoolVar(&logFollow, "follow", false, i18n.T("flag.follow"))
+		flags.BoolVar(&logFollow, "f", false, i18n.T("flag.same_as", "--follow"))
 	}
 
 	for _, arg := range args[1:] {
@@ -208,39 +189,39 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	if stateRoot == "" {
-		return reportCommandError(invalidArgsError("--state-root 不能为空"), jsonOut, out, log, "命令参数无效：--state-root 不能为空")
+		return reportCommandError(invalidArgsError(i18n.T("cli.empty_state_root")), jsonOut, out, log, i18n.T("cli.invalid_state_root"))
 	}
 
 	switch subcommand {
 	case "list":
 		if len(positionals) != 0 {
-			return reportCommandError(invalidArgsError("list 不接受位置参数"), jsonOut, out, log, "list 不接受位置参数")
+			return reportCommandError(invalidArgsError(i18n.T("cli.no_positionals", "list")), jsonOut, out, log, i18n.T("cli.no_positionals", "list"))
 		}
 		err = connector.ListWithOptions(ctx, stateRoot, jsonOut, checkProbe, out)
 
 	case "connect":
 		if len(positionals) != 0 {
-			return reportCommandError(invalidArgsError("connect 不接受位置参数"), jsonOut, out, log, "connect 不接受位置参数")
+			return reportCommandError(invalidArgsError(i18n.T("cli.no_positionals", "connect")), jsonOut, out, log, i18n.T("cli.no_positionals", "connect"))
 		}
 		if daemon && options.PairOnly {
-			return reportCommandError(invalidArgsError("--daemon 与 --pair-only 不能同时使用"), jsonOut, out, log, "--daemon 与 --pair-only 不能同时使用")
+			return reportCommandError(invalidArgsError(i18n.T("cli.daemon_pair_only")), jsonOut, out, log, i18n.T("cli.daemon_pair_only"))
 		}
 		if jsonOut && !daemon && !options.PairOnly {
-			return reportCommandError(invalidArgsError("--json 需要与 --daemon 或 --pair-only 一起使用"), true, out, log, "")
+			return reportCommandError(invalidArgsError(i18n.T("cli.json_needs_mode")), true, out, log, "")
 		}
 		if err = resolveConnectToken(&options, tokenStdin, in); err != nil {
-			return reportCommandError(invalidArgsError("获取配对码失败："+err.Error()), jsonOut, out, log, "获取配对码失败", "error", err)
+			return reportCommandError(invalidArgsError(i18n.T("cli.token_read_failed_err", err.Error())), jsonOut, out, log, i18n.T("cli.token_read_failed"), "error", err)
 		}
 		if options.Server == "" || options.Token == "" || options.Upstream == "" {
-			return reportCommandError(invalidArgsError("connect 需要 --server、--token（或 --token-stdin / INFERLINK_TOKEN）和 --upstream"), jsonOut, out, log, "connect 需要 --server、--token（或 --token-stdin / INFERLINK_TOKEN）和 --upstream")
+			return reportCommandError(invalidArgsError(i18n.T("cli.connect_required")), jsonOut, out, log, i18n.T("cli.connect_required"))
 		}
 		token, parseErr := proto.ParseToken(options.Token)
 		if parseErr != nil {
-			return reportCommandError(invalidArgsError("配对码无效："+parseErr.Error()), jsonOut, out, log, "配对码无效", "error", parseErr)
+			return reportCommandError(invalidArgsError(i18n.T("cli.token_invalid_err", parseErr.Error())), jsonOut, out, log, i18n.T("cli.token_invalid"), "error", parseErr)
 		}
 		dir, resolveErr := connector.ResolveConnectDir(stateRoot, stateDir, token.ConnectID, options.Name)
 		if resolveErr != nil {
-			return reportCommandError(invalidArgsError("无法确定实例目录："+resolveErr.Error()), jsonOut, out, log, "无法确定实例目录", "error", resolveErr)
+			return reportCommandError(invalidArgsError(i18n.T("cli.no_instance_dir_err", resolveErr.Error())), jsonOut, out, log, i18n.T("cli.no_instance_dir"), "error", resolveErr)
 		}
 		options.StateDir = dir
 		if jsonOut {
@@ -258,7 +239,7 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			if err == nil {
 				info, inspectErr := connector.Inspect(ctx, options.StateDir, false)
 				if inspectErr != nil {
-					return reportCommandError(fmt.Errorf("连接成功但无法读取实例状态：%w", inspectErr), true, out, log, "")
+					return reportCommandError(i18n.Errorf("cli.connected_no_status", inspectErr), true, out, log, "")
 				}
 				return emitJSONResult(out, connectResultFromStatus(info))
 			}
@@ -283,9 +264,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				return reportCommandError(targetResolveError(resolveErr), false, out, log, "尚未配对任何实例，请先运行 inferlink connect")
+				return reportCommandError(targetResolveError(resolveErr), false, out, log, i18n.T("cli.not_paired_connect"))
 			}
-			return reportCommandError(resolveErr, false, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(resolveErr, false, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		options.StateDir = dir
 		err = runInstance(ctx, options, out, errOut)
@@ -334,11 +315,11 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 				if jsonOut {
 					fmt.Fprintln(out, `{"paired":false}`)
 				} else {
-					fmt.Fprintln(out, "未配对")
+					fmt.Fprintln(out, i18n.T("status.unpaired"))
 				}
 				return 0
 			}
-			return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		err = connector.StatusWithOptions(ctx, dir, jsonOut, checkProbe, out)
 
@@ -350,9 +331,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				return reportCommandError(targetResolveError(resolveErr), false, out, log, "尚未配对任何实例")
+				return reportCommandError(targetResolveError(resolveErr), false, out, log, i18n.T("cli.not_paired"))
 			}
-			return reportCommandError(resolveErr, false, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(resolveErr, false, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		err = connector.Logs(ctx, dir, logLines, logFollow, out, errOut)
 
@@ -364,9 +345,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例，请先运行 inferlink connect")
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, i18n.T("cli.not_paired_connect"))
 			}
-			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(resolveErr, jsonOut, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		if jsonOut {
 			outcome, installErr := connector.InstallWithOutcome(ctx, dir, io.Discard, io.Discard)
@@ -392,9 +373,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例")
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, i18n.T("cli.not_paired"))
 			}
-			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(resolveErr, jsonOut, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		if jsonOut {
 			outcome, uninstallErr := connector.UninstallWithOutcome(ctx, dir, purge, localOnly, io.Discard, io.Discard)
@@ -422,9 +403,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例")
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, i18n.T("cli.not_paired"))
 			}
-			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(resolveErr, jsonOut, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		if jsonOut {
 			outcome, removeErr := connector.RemoveWithOutcome(ctx, dir, localOnly, io.Discard, io.Discard)
@@ -450,9 +431,9 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		dir, resolveErr := connector.ResolveTarget(stateRoot, stateDir, target)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, os.ErrNotExist) {
-				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, "尚未配对任何实例")
+				return reportCommandError(targetResolveError(resolveErr), jsonOut, out, log, i18n.T("cli.not_paired"))
 			}
-			return reportCommandError(resolveErr, jsonOut, out, log, "无法定位实例", "error", resolveErr)
+			return reportCommandError(resolveErr, jsonOut, out, log, i18n.T("cli.locate_failed"), "error", resolveErr)
 		}
 		err = connector.Doctor(ctx, dir, jsonOut, out)
 		if jsonOut {
@@ -469,7 +450,7 @@ func command(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		if jsonOut {
 			return emitCLIError(out, err)
 		}
-		log.Error("连接器命令失败", "error", err)
+		log.Error(i18n.T("cli.command_failed"), "error", err)
 	}
 	return connector.ExitCode(err)
 }
@@ -492,21 +473,21 @@ func runLifecycleJSON(ctx context.Context, action, stateRoot, stateDir string, p
 	var dirs []string
 	if all {
 		if len(positionals) != 0 || stateDir != "" {
-			return result, nil, invalidArgsError("--all 不能与实例名称或 --state-dir 同时使用")
+			return result, nil, invalidArgsError(i18n.T("cli.all_conflict"))
 		}
 		refs, err := connector.DiscoverInstances(stateRoot)
 		if err != nil {
 			return result, nil, err
 		}
 		if len(refs) == 0 {
-			return result, nil, newCLIError(codeNotFound, "本机暂无已配对实例", hintNotFound)
+			return result, nil, newCLIError(codeNotFound, i18n.T("cli.no_instances"), hintNotFound)
 		}
 		for _, ref := range refs {
 			dirs = append(dirs, ref.Dir)
 		}
 	} else {
 		if len(positionals) > 1 {
-			return result, nil, invalidArgsError("最多只接受一个实例参数")
+			return result, nil, invalidArgsError(i18n.T("cli.one_instance_max"))
 		}
 		target := ""
 		if len(positionals) == 1 {
@@ -559,17 +540,17 @@ func runLifecycleJSON(ctx context.Context, action, stateRoot, stateDir string, p
 		switch action {
 		case "start":
 			item.Status = "started"
-			item.Message = "已在后台启动"
+			item.Message = "已在后台启动" // i18n:ignore JSON contract text, see docs/cli-json-contract.md
 		case "stop":
 			item.Status = "stopped"
 			if before.Running {
-				item.Message = "已停止"
+				item.Message = "已停止" // i18n:ignore JSON contract text
 			} else {
-				item.Message = "未运行"
+				item.Message = "未运行" // i18n:ignore JSON contract text
 			}
 		case "restart":
 			item.Status = "restarted"
-			item.Message = "已重启"
+			item.Message = "已重启" // i18n:ignore JSON contract text
 		}
 		result.Results = append(result.Results, item)
 	}
@@ -629,9 +610,23 @@ func runInstance(ctx context.Context, options connector.Options, out, errOut io.
 	return err
 }
 
+// cliLanguage selects the terminal language from the environment. JSON output
+// is a machine contract, and the background process writes the daemon log or
+// the systemd journal, so both keep the original Simplified Chinese text.
+func cliLanguage(args []string) i18n.Lang {
+	if len(args) > 0 && jsonFlagRequested(args[1:]) {
+		return i18n.Hans
+	}
+	if len(args) > 0 && args[0] == "run" &&
+		(os.Getenv("INFERLINK_DAEMON_CHILD") == "1" || os.Getenv("INVOCATION_ID") != "") {
+		return i18n.Hans
+	}
+	return i18n.Detect(os.Getenv)
+}
+
 func resolveConnectToken(options *connector.Options, fromStdin bool, in io.Reader) error {
 	if options.Token != "" && fromStdin {
-		return errors.New("--token 与 --token-stdin 不能同时使用")
+		return errors.New(i18n.T("cli.token_conflict"))
 	}
 	if fromStdin {
 		data, err := io.ReadAll(io.LimitReader(in, 4096))
@@ -641,7 +636,7 @@ func resolveConnectToken(options *connector.Options, fromStdin bool, in io.Reade
 		options.Token = strings.TrimSpace(string(data))
 		clear(data)
 		if options.Token == "" {
-			return errors.New("标准输入未提供配对码")
+			return errors.New(i18n.T("cli.token_stdin_empty"))
 		}
 		return nil
 	}
@@ -656,7 +651,7 @@ func resolveConnectToken(options *connector.Options, fromStdin bool, in io.Reade
 
 func singleTarget(positionals []string) (string, error) {
 	if len(positionals) > 1 {
-		return "", invalidArgsError("最多只接受一个实例参数")
+		return "", invalidArgsError(i18n.T("cli.one_instance_max"))
 	}
 	if len(positionals) == 1 {
 		return positionals[0], nil
@@ -692,14 +687,14 @@ func jsonFlagRequested(args []string) bool {
 func runLifecycleTarget(ctx context.Context, stateRoot, stateDir string, positionals []string, all bool, fn func(dir string) error) error {
 	if all {
 		if len(positionals) != 0 || stateDir != "" {
-			return errors.New("--all 不能与实例名称或 --state-dir 同时使用")
+			return errors.New(i18n.T("cli.all_conflict"))
 		}
 		refs, err := connector.DiscoverInstances(stateRoot)
 		if err != nil {
 			return err
 		}
 		if len(refs) == 0 {
-			return errors.New("本机暂无已配对实例")
+			return errors.New(i18n.T("cli.no_instances"))
 		}
 		var errs []error
 		for _, ref := range refs {
@@ -710,7 +705,7 @@ func runLifecycleTarget(ctx context.Context, stateRoot, stateDir string, positio
 		return errors.Join(errs...)
 	}
 	if len(positionals) > 1 {
-		return errors.New("最多只接受一个实例参数")
+		return errors.New(i18n.T("cli.one_instance_max"))
 	}
 	target := ""
 	if len(positionals) == 1 {
@@ -719,7 +714,7 @@ func runLifecycleTarget(ctx context.Context, stateRoot, stateDir string, positio
 	dir, err := connector.ResolveTarget(stateRoot, stateDir, target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("尚未配对任何实例，请先运行 inferlink connect")
+			return errors.New(i18n.T("cli.not_paired_connect"))
 		}
 		return err
 	}
@@ -777,7 +772,7 @@ func (s byteSize) Set(raw string) error {
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < 0 || n > math.MaxInt64/multiplier {
-		return errors.New("请输入非负字节数，可带 KiB、MiB 或 GiB 后缀")
+		return errors.New(i18n.T("cli.bad_byte_size"))
 	}
 	*s.value = n * multiplier
 	return nil

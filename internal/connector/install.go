@@ -10,13 +10,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 const legacyUnitName = "inferlink.service"
 
 // ErrUnpairFailed marks failures to unpair the connector on the relay before
 // local cleanup. Callers can offer --local-only as a fallback.
-var ErrUnpairFailed = errors.New("通知中继解绑失败")
+var ErrUnpairFailed error = i18n.Error("install.unpair_failed")
 
 type systemctlRunner func(context.Context, ...string) error
 
@@ -136,22 +138,22 @@ func InstallWithOutcome(ctx context.Context, stateDir string, out, errOut io.Wri
 	outcome.StateDir = absDir
 	state, err := readState(absDir)
 	if err != nil {
-		return outcome, fmt.Errorf("安装服务前请先完成配对（读取 %q 失败：%w）", absDir, err)
+		return outcome, i18n.Errorf("install.not_paired", absDir, err)
 	}
 	outcome.ConnectID = state.ConnectID
 	key, err := readKey(absDir)
 	if err != nil {
-		return outcome, fmt.Errorf("安装服务前需要有效私钥：%w", err)
+		return outcome, i18n.Errorf("install.need_key", err)
 	}
 	if _, err := makeIdentity(state, key); err != nil {
-		return outcome, fmt.Errorf("实例身份无效：%w", err)
+		return outcome, i18n.Errorf("install.bad_identity", err)
 	}
 
 	// If a standalone daemon is already running for this directory, stop it
 	// cleanly before handing control over to systemd.
 	if _, _, active := activeSystemdUnit(ctx, absDir, state.ConnectID); !active {
 		if _, err := stopNonSystemd(ctx, absDir); err != nil {
-			return outcome, fmt.Errorf("停止现有进程以便 systemd 接管失败：%w", err)
+			return outcome, i18n.Errorf("install.handoff_failed", err)
 		}
 	}
 
@@ -176,7 +178,7 @@ func InstallWithOutcome(ctx context.Context, stateDir string, out, errOut io.Wri
 		return outcome, err
 	}
 	outcome.Enabled = true
-	fmt.Fprintf(out, "已安装并启用  %s\n", filepath.Join(unitDir, name))
+	fmt.Fprint(out, i18n.T("install.done", filepath.Join(unitDir, name)))
 	return outcome, nil
 }
 
@@ -222,10 +224,10 @@ WantedBy=%s
 		return err
 	}
 	if err := run(ctx, append(scope, "daemon-reload")...); err != nil {
-		return fmt.Errorf("systemctl daemon-reload 失败：%w", err)
+		return i18n.Errorf("install.reload_failed", err)
 	}
 	if err := run(ctx, append(scope, "enable", "--now", name)...); err != nil {
-		return fmt.Errorf("systemctl enable --now 失败：%w", err)
+		return i18n.Errorf("install.enable_failed", err)
 	}
 	return nil
 }
@@ -266,9 +268,9 @@ func UninstallWithOutcome(ctx context.Context, stateDir string, purge, localOnly
 			return outcome, err
 		}
 		outcome.RemovedUnit = true
-		fmt.Fprintf(out, "已卸载服务  %s\n", unitPath)
+		fmt.Fprint(out, i18n.T("install.removed_unit", unitPath))
 	} else if !purge {
-		fmt.Fprintf(out, "未找到对应的 systemd 服务单元\n")
+		fmt.Fprint(out, i18n.T("install.no_unit"))
 	}
 	if purge {
 		removeOutcome, err := RemoveWithOutcome(ctx, absDir, localOnly, out, errOut)
@@ -295,7 +297,7 @@ func uninstall(ctx context.Context, unitPath, name string, user bool, run system
 		return err
 	}
 	if err := run(ctx, append(scope, "daemon-reload")...); err != nil {
-		return fmt.Errorf("systemctl daemon-reload 失败：%w", err)
+		return i18n.Errorf("install.reload_failed", err)
 	}
 	return nil
 }
@@ -327,7 +329,7 @@ func RemoveWithOutcome(ctx context.Context, stateDir string, localOnly bool, out
 		outcome.ConnectID = connectID
 	}
 
-	remoteNote := "（未通知中继解绑）"
+	remoteNote := i18n.T("remove.note_local")
 	if !localOnly && stateErr == nil {
 		key, keyErr := readKey(absDir)
 		if keyErr == nil {
@@ -347,13 +349,13 @@ func RemoveWithOutcome(ctx context.Context, stateDir string, localOnly bool, out
 				defer client.CloseIdleConnections()
 				alreadyInvalid, unpairErr := unpair(ctx, client, server, id)
 				if unpairErr != nil {
-					return outcome, fmt.Errorf("%w：%w（如需仅清理本机状态，请加 --local-only）", ErrUnpairFailed, unpairErr)
+					return outcome, i18n.Errorf("remove.unpair_hint", ErrUnpairFailed, unpairErr)
 				}
 				outcome.RemoteUnpaired = true
 				if alreadyInvalid {
-					remoteNote = "（中继侧凭证已失效或已解绑）"
+					remoteNote = i18n.T("remove.note_invalid")
 				} else {
-					remoteNote = "（已向中继解绑）"
+					remoteNote = i18n.T("remove.note_unpaired")
 				}
 			}
 		}
@@ -368,7 +370,7 @@ func RemoveWithOutcome(ctx context.Context, stateDir string, localOnly bool, out
 		if err := uninstall(ctx, unitPath, name, user, run); err != nil {
 			return outcome, err
 		}
-		fmt.Fprintf(out, "已卸载服务  %s\n", unitPath)
+		fmt.Fprint(out, i18n.T("install.removed_unit", unitPath))
 	}
 
 	if _, err := stopNonSystemd(ctx, absDir); err != nil {
@@ -387,7 +389,7 @@ func RemoveWithOutcome(ctx context.Context, stateDir string, localOnly bool, out
 	// Remove directory only if now empty (safe for custom/legacy directories).
 	_ = os.Remove(absDir)
 	outcome.Removed = true
-	fmt.Fprintf(out, "已移除本地实例  %s%s\n", label, remoteNote)
+	fmt.Fprint(out, i18n.T("remove.done", label, remoteNote))
 	return outcome, nil
 }
 

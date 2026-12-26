@@ -76,6 +76,17 @@ automatic startup. System services start at boot, and user services normally
 start at sign-in. Skipping keeps the detached connection running. JSON and
 non-interactive calls skip the question.
 
+Terminal messages follow `INFERLINK_LANG`, then `LC_ALL`, `LC_MESSAGES` and
+`LANG` (the first non-empty value wins): `zh-TW`, `zh-HK`, `zh-MO` and
+`zh-Hant` show Traditional Chinese, other `zh` values Simplified Chinese, and
+any other language English. Unset, `C` and `POSIX` keep Simplified Chinese.
+JSON output, the daemon log and the systemd journal always keep Simplified
+Chinese text.
+
+```sh
+INFERLINK_LANG=en inferlink status vllm
+```
+
 The CLI exposes a stable `--json` contract for agents and the desktop app:
 `version`, `connect`, `start`, `stop`, `restart`, `install`, `uninstall`,
 `remove`, `list`, `status` and `doctor` write machine-readable output and share

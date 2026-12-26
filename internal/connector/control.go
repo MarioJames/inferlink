@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 // RuntimeInfo is served over the local control Unix socket while a connector
@@ -142,7 +144,7 @@ func requestControlStop(dir string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
-		return errors.New("控制端未接受停止请求")
+		return errors.New(i18n.T("conn.stop_not_accepted"))
 	}
 	return nil
 }

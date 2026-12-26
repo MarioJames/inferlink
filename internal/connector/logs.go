@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 // Logs prints the connector's own control-plane log (daemon.log or systemd journal).
@@ -41,12 +43,12 @@ func Logs(ctx context.Context, stateDir string, lines int, follow bool, out, err
 					if ctx.Err() != nil {
 						return nil
 					}
-					return fmt.Errorf("读取 journalctl 日志失败：%w", err)
+					return i18n.Errorf("logs.journal_failed", err)
 				}
 				return nil
 			}
 		}
-		return fmt.Errorf("未找到日志文件 %s（仅后台 daemon 模式写入该文件，systemd 服务请用 journalctl 查看）", logPath)
+		return i18n.Errorf("logs.no_file", logPath)
 	}
 
 	tailLines, offset, err := readTailLines(logPath, lines)

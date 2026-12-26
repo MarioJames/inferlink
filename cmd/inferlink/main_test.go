@@ -318,9 +318,9 @@ func runCLI(t *testing.T, bin string, stdin string, extraEnv []string, args ...s
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
-	}
+	// Pin the terminal language so the Simplified Chinese assertions below do
+	// not depend on the host locale; extraEnv may still override it.
+	cmd.Env = append(append(os.Environ(), "INFERLINK_LANG=zh-CN"), extraEnv...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
 	err := cmd.Run()

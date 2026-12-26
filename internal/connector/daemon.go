@@ -13,18 +13,20 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 const daemonReadyTimeout = 15 * time.Second
 
 // ErrAlreadyRunning marks StartDaemon rejections caused by an instance lock
 // that is already held by a running connector.
-var ErrAlreadyRunning = errors.New("实例已在运行中")
+var ErrAlreadyRunning error = i18n.Error("daemon.already_running")
 
 type alreadyRunningError struct{ label string }
 
 func (e alreadyRunningError) Error() string {
-	return fmt.Sprintf("实例 %s 已在运行中", e.label)
+	return i18n.T("daemon.already_running_label", e.label)
 }
 
 func (e alreadyRunningError) Is(target error) bool { return target == ErrAlreadyRunning }
@@ -85,10 +87,10 @@ func StartDaemon(ctx context.Context, stateDir, logFile string, out io.Writer) e
 	}
 	state, err := readState(absDir)
 	if err != nil {
-		return fmt.Errorf("读取实例状态失败：%w", err)
+		return i18n.Errorf("daemon.read_state", err)
 	}
 	if _, err := readKey(absDir); err != nil {
-		return fmt.Errorf("读取实例私钥失败：%w", err)
+		return i18n.Errorf("daemon.read_key", err)
 	}
 	running, err := stateInUse(absDir)
 	if err != nil {
@@ -144,7 +146,7 @@ func StartDaemon(ctx context.Context, stateDir, logFile string, out io.Writer) e
 
 	if err := cmd.Start(); err != nil {
 		wPipe.Close()
-		return fmt.Errorf("启动后台进程失败：%w", err)
+		return i18n.Errorf("daemon.spawn_failed", err)
 	}
 	// Close parent's write end so EOF is observed if child exits early.
 	wPipe.Close()
@@ -187,25 +189,25 @@ func StartDaemon(ctx context.Context, stateDir, logFile string, out io.Writer) e
 		if state.Name != "" {
 			namePart = fmt.Sprintf("name=%s  ", state.Name)
 		}
-		fmt.Fprintf(out, "已在后台启动  %sconnectId=%s  pid=%d  会话 %d/%d  日志 %s\n",
-			namePart, state.ConnectID, msg.PID, msg.SessionsReady, msg.SessionsTarget, logPath)
+		fmt.Fprint(out, i18n.T("daemon.started",
+			namePart, state.ConnectID, msg.PID, msg.SessionsReady, msg.SessionsTarget, logPath))
 		return nil
 	case readErr := <-errCh:
 		if errors.Is(readErr, io.EOF) {
-			return fmt.Errorf("后台进程意外退出，请查看日志：%s", logPath)
+			return i18n.Errorf("daemon.exited", logPath)
 		}
-		return fmt.Errorf("读取后台进程就绪状态失败：%w", readErr)
+		return i18n.Errorf("daemon.ready_read_failed", readErr)
 	case <-timer.C:
 		if alive, _ := stateInUse(absDir); alive {
 			namePart := ""
 			if state.Name != "" {
 				namePart = fmt.Sprintf("name=%s  ", state.Name)
 			}
-			fmt.Fprintf(out, "已在后台启动（等待中继连接）  %sconnectId=%s  pid=%d  日志 %s\n",
-				namePart, state.ConnectID, pid, logPath)
+			fmt.Fprint(out, i18n.T("daemon.started_waiting",
+				namePart, state.ConnectID, pid, logPath))
 			return nil
 		}
-		return fmt.Errorf("后台进程在 %s 内未就绪，请查看日志：%s", daemonReadyTimeout, logPath)
+		return i18n.Errorf("daemon.not_ready", daemonReadyTimeout, logPath)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -245,9 +247,9 @@ func Stop(ctx context.Context, stateDir string, out, errOut io.Writer) error {
 	if stateErr == nil {
 		if unit, user, active := activeSystemdUnit(ctx, absDir, state.ConnectID); active {
 			if err := runSystemctl(ctx, errOut, user, "stop", unit); err != nil {
-				return fmt.Errorf("停止 systemd 服务 %s 失败：%w", unit, err)
+				return i18n.Errorf("daemon.stop_unit_failed", unit, err)
 			}
-			fmt.Fprintf(out, "已停止服务  %s（%s）\n", label, unit)
+			fmt.Fprint(out, i18n.T("daemon.stopped_service", label, unit))
 			return nil
 		}
 	}
@@ -257,10 +259,10 @@ func Stop(ctx context.Context, stateDir string, out, errOut io.Writer) error {
 		return err
 	}
 	if !stopped {
-		fmt.Fprintf(out, "未运行  %s\n", label)
+		fmt.Fprint(out, i18n.T("daemon.not_running", label))
 		return nil
 	}
-	fmt.Fprintf(out, "已停止  %s\n", label)
+	fmt.Fprint(out, i18n.T("daemon.stopped", label))
 	return nil
 }
 
@@ -276,10 +278,10 @@ func stopNonSystemd(ctx context.Context, absDir string) (bool, error) {
 	if err := requestControlStop(absDir); err != nil {
 		pid := readLockPID(absDir)
 		if pid <= 0 {
-			return false, fmt.Errorf("实例运行中，但无法获取进程 PID（%w）", err)
+			return false, i18n.Errorf("daemon.no_pid", err)
 		}
 		if killErr := syscall.Kill(pid, syscall.SIGTERM); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
-			return false, fmt.Errorf("向进程 %d 发送停止信号失败：%w", pid, killErr)
+			return false, i18n.Errorf("daemon.signal_failed", pid, killErr)
 		}
 	}
 
@@ -299,7 +301,7 @@ func stopNonSystemd(ctx context.Context, absDir string) (bool, error) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return false, errors.New("等待连接器进程退出超时")
+	return false, errors.New(i18n.T("daemon.exit_timeout"))
 }
 
 // Restart restarts a systemd-managed or background daemon instance.
@@ -310,13 +312,13 @@ func Restart(ctx context.Context, stateDir, logFile string, out, errOut io.Write
 	}
 	state, err := readState(absDir)
 	if err != nil {
-		return fmt.Errorf("读取实例状态失败：%w", err)
+		return i18n.Errorf("daemon.read_state", err)
 	}
 	if unit, user, active := activeSystemdUnit(ctx, absDir, state.ConnectID); active {
 		if err := runSystemctl(ctx, errOut, user, "restart", unit); err != nil {
-			return fmt.Errorf("重启 systemd 服务 %s 失败：%w", unit, err)
+			return i18n.Errorf("daemon.restart_unit_failed", unit, err)
 		}
-		fmt.Fprintf(out, "已重启服务  %s（%s）\n", displayID(state), unit)
+		fmt.Fprint(out, i18n.T("daemon.restarted_service", displayID(state), unit))
 		return nil
 	}
 	if _, err := stopNonSystemd(ctx, absDir); err != nil {

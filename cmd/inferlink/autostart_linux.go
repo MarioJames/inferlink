@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/MarioJames/inferlink/internal/connector"
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,22 +43,22 @@ func offerAutostart(ctx context.Context, stateDir, logFile string, out, errOut i
 	}
 
 	if err := connector.Install(ctx, stateDir, out, errOut); err != nil {
-		fmt.Fprintf(errOut, "自动启动配置失败：%v\n", err)
+		fmt.Fprint(errOut, i18n.T("autostart.failed", err))
 		// Install hands off the running connection to systemd. If the handoff
 		// fails, restore detached operation using the saved identity.
 		if restartErr := connector.StartDaemon(ctx, stateDir, logFile, out); restartErr != nil &&
 			!errors.Is(restartErr, connector.ErrAlreadyRunning) {
-			return fmt.Errorf("无法恢复后台连接：%w", restartErr)
+			return i18n.Errorf("autostart.restore_fail", restartErr)
 		}
-		fmt.Fprintln(out, "连接继续在后台运行。")
+		fmt.Fprintln(out, i18n.T("autostart.still_bg"))
 	}
 	return nil
 }
 
 func confirmAutostart(tty io.ReadWriter, systemService bool) bool {
-	prompt := "是否将推理连接设为开机自启？[y/N] "
+	prompt := i18n.T("autostart.ask_system")
 	if !systemService {
-		prompt = "是否配置推理连接自动启动？用户级服务默认在登录后启动。[y/N] "
+		prompt = i18n.T("autostart.ask_user")
 	}
 	if _, err := fmt.Fprint(tty, prompt); err != nil {
 		return false

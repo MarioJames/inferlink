@@ -16,6 +16,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -55,11 +56,11 @@ func StatusWithOptions(ctx context.Context, dir string, jsonOut, check bool, out
 		if jsonOut {
 			return json.NewEncoder(out).Encode(map[string]any{"paired": false, "stateDir": dir})
 		}
-		_, err := fmt.Fprintln(out, "未配对")
+		_, err := fmt.Fprintln(out, i18n.T("status.unpaired"))
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("读取 --state-dir %q 失败：%w", dir, err)
+		return i18n.Errorf("conn.read_state_dir", dir, err)
 	}
 	if jsonOut {
 		enc := json.NewEncoder(out)
@@ -67,65 +68,65 @@ func StatusWithOptions(ctx context.Context, dir string, jsonOut, check bool, out
 		return enc.Encode(info)
 	}
 
-	statusText := "已配对，未运行"
+	statusText := i18n.T("status.paired_stopped")
 	if info.Running {
 		if info.SessionsTarget > 0 {
-			statusText = fmt.Sprintf("已配对，进程运行中（会话 %d/%d）", info.SessionsReady, info.SessionsTarget)
+			statusText = i18n.T("status.running_sessions", info.SessionsReady, info.SessionsTarget)
 		} else {
-			statusText = "已配对，进程运行中"
+			statusText = i18n.T("status.running")
 		}
 	}
 	namePart := ""
 	if info.Name != "" {
 		namePart = fmt.Sprintf("name=%s  ", info.Name)
 	}
-	fmt.Fprintf(out, "%s  %sconnectId=%s  指纹 %s\n", statusText, namePart, info.ConnectID, info.Fingerprint)
+	fmt.Fprint(out, i18n.T("status.header", statusText, namePart, info.ConnectID, info.Fingerprint))
 	if info.Running && info.PID > 0 {
 		mode := info.Mode
 		if mode == "" {
 			mode = "unknown"
 		}
-		fmt.Fprintf(out, "  进程:     pid=%d  模式=%s", info.PID, mode)
+		fmt.Fprint(out, i18n.T("status.process", info.PID, mode))
 		if info.StartedAt != nil {
-			fmt.Fprintf(out, "  启动于=%s", info.StartedAt.Local().Format(time.RFC3339))
+			fmt.Fprint(out, i18n.T("status.started_at", info.StartedAt.Local().Format(time.RFC3339)))
 		}
 		fmt.Fprintln(out)
 	}
 	if info.LastError != "" {
-		fmt.Fprintf(out, "  最近错误: %s\n", info.LastError)
+		fmt.Fprint(out, i18n.T("status.last_error", info.LastError))
 	}
-	fmt.Fprintf(out, "  中继:     %s\n", info.Server)
-	fmt.Fprintf(out, "  上游:     %s\n", info.Upstream)
+	fmt.Fprint(out, i18n.T("status.relay", info.Server))
+	fmt.Fprint(out, i18n.T("status.upstream", info.Upstream))
 	if info.Domain != "" {
-		fmt.Fprintf(out, "  域名:     %s\n", info.Domain)
+		fmt.Fprint(out, i18n.T("status.domain", info.Domain))
 	}
 	if info.CertExpiresAt != nil {
-		fmt.Fprintf(out, "  证书到期: %s（剩余 %d 天）\n", info.CertExpiresAt.Local().Format("2006-01-02 15:04"), info.CertDaysLeft)
+		fmt.Fprint(out, i18n.T("status.cert_expiry", info.CertExpiresAt.Local().Format("2006-01-02 15:04"), info.CertDaysLeft))
 	}
 	if info.SystemdUnit != "" {
-		stateLabel := "未激活"
+		stateLabel := i18n.T("status.unit_inactive")
 		if info.SystemdActive {
-			stateLabel = "运行中"
+			stateLabel = i18n.T("status.unit_active")
 		}
-		fmt.Fprintf(out, "  系统服务: %s（%s）\n", info.SystemdUnit, stateLabel)
+		fmt.Fprint(out, i18n.T("status.service", info.SystemdUnit, stateLabel))
 	}
 	if info.LogFile != "" {
-		fmt.Fprintf(out, "  日志:     %s\n", info.LogFile)
+		fmt.Fprint(out, i18n.T("status.log", info.LogFile))
 	}
-	fmt.Fprintf(out, "  状态目录: %s\n", info.StateDir)
+	fmt.Fprint(out, i18n.T("status.state_dir", info.StateDir))
 	if info.RelayReachable != nil {
-		rText := "不可达"
+		rText := i18n.T("status.unreachable")
 		if *info.RelayReachable {
-			rText = "可达"
+			rText = i18n.T("status.reachable")
 		}
-		fmt.Fprintf(out, "  中继探测: %s\n", rText)
+		fmt.Fprint(out, i18n.T("status.relay_probe", rText))
 	}
 	if info.UpstreamOK != nil {
-		uText := "不可达"
+		uText := i18n.T("status.unreachable")
 		if *info.UpstreamOK {
-			uText = "可达"
+			uText = i18n.T("status.reachable")
 		}
-		fmt.Fprintf(out, "  上游探测: %s（%s）\n", uText, info.UpstreamDetail)
+		fmt.Fprint(out, i18n.T("status.upstream_probe", uText, info.UpstreamDetail))
 	}
 	return nil
 }
@@ -246,7 +247,7 @@ func ListWithOptions(ctx context.Context, root string, jsonOut, check bool, out 
 		return enc.Encode(items)
 	}
 	if len(items) == 0 {
-		_, err := fmt.Fprintln(out, "暂无已配对实例")
+		_, err := fmt.Fprintln(out, i18n.T("list.empty"))
 		return err
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -256,14 +257,14 @@ func ListWithOptions(ctx context.Context, root string, jsonOut, check bool, out 
 		if name == "" {
 			name = "-"
 		}
-		statusCol := "已停止"
+		statusCol := i18n.T("list.stopped")
 		if it.Running {
 			if it.SessionsReady > 0 {
-				statusCol = fmt.Sprintf("在线 (%d/%d)", it.SessionsReady, it.SessionsTarget)
+				statusCol = i18n.T("list.online", it.SessionsReady, it.SessionsTarget)
 			} else if it.LastError != "" {
-				statusCol = fmt.Sprintf("重连中 (%s)", it.LastError)
+				statusCol = i18n.T("list.reconnecting", it.LastError)
 			} else {
-				statusCol = fmt.Sprintf("连接中 (0/%d)", it.SessionsTarget)
+				statusCol = i18n.T("list.connecting", it.SessionsTarget)
 			}
 		}
 		mode := it.Mode
@@ -281,7 +282,7 @@ func ListWithOptions(ctx context.Context, root string, jsonOut, check bool, out 
 		certLeft := "-"
 		if it.CertExpiresAt != nil {
 			if it.CertDaysLeft < 0 {
-				certLeft = "已过期"
+				certLeft = i18n.T("list.cert_expired")
 			} else {
 				certLeft = fmt.Sprintf("%dd", it.CertDaysLeft)
 			}
