@@ -6,6 +6,11 @@ This contract governs all `--json` outputs of `inferlink` CLI (consumed by both 
 
 `JSONContractVersion = 1`
 
+## Language
+
+JSON output does not depend on `INFERLINK_LANG` or the locale. Human-readable
+fields such as `message`, `hint` and `detail` stay in Simplified Chinese.
+
 ## Unified Error Envelope
 
 When `--json` is passed and any command fails:

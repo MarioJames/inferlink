@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -78,7 +79,7 @@ func Run(ctx context.Context, options Options, pairing bool, out io.Writer, log 
 
 func run(ctx context.Context, options Options, pairing bool, out io.Writer, log *slog.Logger) error {
 	if options.Name != "" && !ValidName(options.Name) {
-		return fmt.Errorf("--name %q 无效：仅允许字母、数字、点、下划线和连字符，且以字母或数字开头（最多 64 字符）", options.Name)
+		return i18n.Errorf("conn.name_invalid", options.Name)
 	}
 	if err := validateRuntimeOptions(options); err != nil {
 		return err
@@ -86,7 +87,7 @@ func run(ctx context.Context, options Options, pairing bool, out io.Writer, log 
 	// Validate pairing token before creating any files or directories.
 	if pairing {
 		if _, err := proto.ParseToken(options.Token); err != nil {
-			return fmt.Errorf("--token 无效：%w", err)
+			return i18n.Errorf("conn.token_invalid", err)
 		}
 	}
 
@@ -120,7 +121,7 @@ func run(ctx context.Context, options Options, pairing bool, out io.Writer, log 
 	defer c.controlClient.CloseIdleConnections()
 	defer c.sessionClient.CloseIdleConnections()
 	if err := c.renewIdentity(ctx, nil); err != nil {
-		return fmt.Errorf("启动时续期失败：%w", err)
+		return i18n.Errorf("conn.renew_on_start", err)
 	}
 	c.checkUpstream(ctx)
 	if options.PairOnly {
@@ -133,7 +134,7 @@ func validateRuntimeOptions(options Options) error {
 	if options.Sessions <= 0 || options.MaxConcurrency <= 0 ||
 		options.QueueTimeout < 0 || options.ResumeWindow < 0 ||
 		options.ResumeBuffer < 0 || options.ResumeBufferTotal < 0 {
-		return errors.New("会话数和并发数必须大于零，超时和缓冲区大小必须为非负值")
+		return errors.New(i18n.T("conn.limits_invalid"))
 	}
 	return nil
 }
@@ -167,7 +168,7 @@ func prepare(ctx context.Context, options Options, pairing bool, out io.Writer, 
 	state, err := readState(options.StateDir)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if err != nil && (!fresh || !pairing) {
-		return nil, fmt.Errorf("读取 --state-dir %q 失败：%w", options.StateDir, err)
+		return nil, i18n.Errorf("conn.read_state_dir", options.StateDir, err)
 	}
 
 	if !fresh {
@@ -183,10 +184,10 @@ func prepare(ctx context.Context, options Options, pairing bool, out io.Writer, 
 	if pairing {
 		token, err = proto.ParseToken(options.Token)
 		if err != nil {
-			return nil, fmt.Errorf("--token 无效：%w", err)
+			return nil, i18n.Errorf("conn.token_invalid", err)
 		}
 		if !fresh && token.ConnectID != state.ConnectID {
-			return nil, fmt.Errorf("--state-dir %q 已配对到 %s，请为 %s 使用另一个 --state-dir", options.StateDir, state.ConnectID, token.ConnectID)
+			return nil, i18n.Errorf("conn.state_dir_taken", options.StateDir, state.ConnectID, token.ConnectID)
 		}
 		state.Server, state.Upstream = options.Server, options.Upstream
 		if options.Name != "" {
@@ -244,7 +245,7 @@ func prepare(ctx context.Context, options Options, pairing bool, out io.Writer, 
 			if id.state.Name != "" {
 				namePart = fmt.Sprintf("name=%s  ", id.state.Name)
 			}
-			fmt.Fprintf(out, "配对成功  %sconnectId=%s  指纹 %s\n", namePart, id.state.ConnectID, id.state.Fingerprint)
+			fmt.Fprint(out, i18n.T("conn.paired", namePart, id.state.ConnectID, id.state.Fingerprint))
 		}
 	} else {
 		key, keyErr := readKey(options.StateDir)
@@ -347,9 +348,9 @@ func (c *connector) tlsConfig() *tls.Config {
 func (c *connector) checkUpstream(ctx context.Context) {
 	ok, msg := probeUpstream(ctx, c.transport, c.upstream)
 	if ok {
-		fmt.Fprintf(c.out, "上游可达  %s\n", msg)
+		fmt.Fprint(c.out, i18n.T("conn.upstream_ok", msg))
 	} else {
-		fmt.Fprintf(c.out, "上游不可达  %s\n", msg)
+		fmt.Fprint(c.out, i18n.T("conn.upstream_down", msg))
 	}
 }
 

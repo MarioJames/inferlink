@@ -2,11 +2,12 @@ package connector
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 // InstanceRef describes a paired connector directory discovered on this host.
@@ -45,7 +46,7 @@ func DiscoverInstances(root string) ([]InstanceRef, error) {
 	if state, err := readState(root); err == nil {
 		refs = append(refs, InstanceRef{Dir: root, State: state, Legacy: true})
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("读取 %q 中的 state.json 失败：%w", root, err)
+		return nil, i18n.Errorf("layout.read_state", root, err)
 	}
 
 	entries, err := os.ReadDir(TunnelsDir(root))
@@ -84,7 +85,7 @@ func DiscoverInstances(root string) ([]InstanceRef, error) {
 func ResolveTarget(root, explicitStateDir, target string) (string, error) {
 	if explicitStateDir != "" {
 		if target != "" {
-			return "", errors.New("不能同时指定 --state-dir 和实例名称")
+			return "", errors.New(i18n.T("layout.dir_and_name"))
 		}
 		return explicitStateDir, nil
 	}
@@ -103,7 +104,7 @@ func ResolveTarget(root, explicitStateDir, target string) (string, error) {
 			for _, ref := range refs {
 				names = append(names, ref.DisplayName())
 			}
-			return "", fmt.Errorf("本机存在 %d 个实例（%s），请指定实例名称或 connectId", len(refs), strings.Join(names, ", "))
+			return "", i18n.Errorf("layout.many_instances", len(refs), strings.Join(names, ", "))
 		}
 	}
 	for _, ref := range refs {
@@ -111,7 +112,7 @@ func ResolveTarget(root, explicitStateDir, target string) (string, error) {
 			return ref.Dir, nil
 		}
 	}
-	return "", fmt.Errorf("未找到实例 %q（可运行 inferlink list 查看已有实例）", target)
+	return "", i18n.Errorf("layout.not_found", target)
 }
 
 // ResolveConnectDir determines the state directory for `connect`. When
@@ -120,7 +121,7 @@ func ResolveTarget(root, explicitStateDir, target string) (string, error) {
 // <root>/tunnels/<connectId>/.
 func ResolveConnectDir(root, explicitStateDir, connectID, name string) (string, error) {
 	if name != "" && !ValidName(name) {
-		return "", fmt.Errorf("--name %q 无效：仅允许字母、数字、点、下划线和连字符，且以字母或数字开头（最多 64 字符）", name)
+		return "", i18n.Errorf("conn.name_invalid", name)
 	}
 	if explicitStateDir != "" {
 		return explicitStateDir, nil
@@ -132,7 +133,7 @@ func ResolveConnectDir(root, explicitStateDir, connectID, name string) (string, 
 	var legacyMatch string
 	for _, ref := range refs {
 		if name != "" && ref.State.Name == name && ref.State.ConnectID != connectID {
-			return "", fmt.Errorf("实例名称 %q 已被 %s 使用，请更换 --name", name, ref.State.ConnectID)
+			return "", i18n.Errorf("layout.name_taken", name, ref.State.ConnectID)
 		}
 		if ref.Legacy && ref.State.ConnectID == connectID {
 			legacyMatch = ref.Dir

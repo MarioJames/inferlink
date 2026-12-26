@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -89,7 +90,7 @@ func lockState(dir string) (*os.File, error) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		lock.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("--state-dir %q 已被另一个连接器进程占用", dir)
+			return nil, i18n.Errorf("state.dir_locked", dir)
 		}
 		return nil, err
 	}
@@ -188,7 +189,7 @@ func readState(dir string) (State, error) {
 		return state, err
 	}
 	if state.Version != 1 {
-		return state, errors.New("不支持的 state.json 版本")
+		return state, errors.New(i18n.T("state.bad_version"))
 	}
 	return state, nil
 }
@@ -209,7 +210,7 @@ func readKey(dir string) (*ecdsa.PrivateKey, error) {
 	defer clear(data)
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "PRIVATE KEY" {
-		return nil, errors.New("key.pem 需要 PKCS#8 私钥")
+		return nil, errors.New(i18n.T("state.key_not_pkcs8"))
 	}
 	defer clear(block.Bytes)
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
@@ -218,7 +219,7 @@ func readKey(dir string) (*ecdsa.PrivateKey, error) {
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || key.Curve != elliptic.P256() {
-		return nil, errors.New("key.pem 需要 ECDSA P-256 私钥")
+		return nil, errors.New(i18n.T("state.key_not_p256"))
 	}
 	return key, nil
 }
@@ -245,14 +246,14 @@ func makeIdentity(state State, key *ecdsa.PrivateKey) (*identity, error) {
 	domain := strings.TrimPrefix(state.Domain, state.ConnectID+".")
 	info, err := proto.ReadTunnelIdentity(cert.Leaf, domain)
 	if err != nil || info.ConnectID != state.ConnectID || info.TenantID != state.TenantID || state.Domain != cert.Leaf.DNSNames[0] {
-		return nil, errors.New("证书身份与 state.json 不一致")
+		return nil, errors.New(i18n.T("state.cert_id_mismatch"))
 	}
 	if proto.Fingerprint(cert.Leaf.RawSubjectPublicKeyInfo) != state.Fingerprint {
-		return nil, errors.New("证书指纹与 state.json 不一致")
+		return nil, errors.New(i18n.T("state.cert_fp_mismatch"))
 	}
 	block, _ := pem.Decode([]byte(state.TicketPublicKey))
 	if block == nil || block.Type != "PUBLIC KEY" {
-		return nil, errors.New("无效的票据公钥 PEM")
+		return nil, errors.New(i18n.T("state.bad_ticket_pem"))
 	}
 	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
@@ -260,7 +261,7 @@ func makeIdentity(state State, key *ecdsa.PrivateKey) (*identity, error) {
 	}
 	pub, ok := parsed.(ed25519.PublicKey)
 	if !ok {
-		return nil, errors.New("票据公钥需要 Ed25519")
+		return nil, errors.New(i18n.T("state.ticket_not_ed"))
 	}
 	return &identity{state: state, key: key, cert: cert, ticketKey: pub}, nil
 }
@@ -321,14 +322,14 @@ func applySavedOptions(opts *Options, saved *SavedOptions) error {
 	if !isExplicit("queue-timeout") && saved.QueueTimeout != nil {
 		d, err := time.ParseDuration(*saved.QueueTimeout)
 		if err != nil {
-			return fmt.Errorf("state.json 中 queueTimeout 无效：%w", err)
+			return i18n.Errorf("state.bad_queue", err)
 		}
 		opts.QueueTimeout = d
 	}
 	if !isExplicit("resume-window") && saved.ResumeWindow != nil {
 		d, err := time.ParseDuration(*saved.ResumeWindow)
 		if err != nil {
-			return fmt.Errorf("state.json 中 resumeWindow 无效：%w", err)
+			return i18n.Errorf("state.bad_resume", err)
 		}
 		opts.ResumeWindow = d
 	}
@@ -354,7 +355,7 @@ func parseURL(raw, option string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
 		u.User != nil || u.Fragment != "" || u.Opaque != "" {
-		return nil, fmt.Errorf("%s 需要有效的 HTTP 或 HTTPS URL", option)
+		return nil, i18n.Errorf("state.bad_url", option)
 	}
 	return u, nil
 }

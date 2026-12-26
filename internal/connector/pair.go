@@ -13,13 +13,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"time"
 
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -49,7 +49,7 @@ type relayError struct {
 }
 
 func (e *relayError) Error() string {
-	return fmt.Sprintf("中继返回 HTTP %d (%s)", e.status, e.code)
+	return i18n.T("pair.relay_http", e.status, e.code)
 }
 
 func readRelayError(resp *http.Response) *relayError {
@@ -84,7 +84,7 @@ func clientTLS(caFile string, extraRoots bool) (*tls.Config, error) {
 		return nil, err
 	}
 	if !roots.AppendCertsFromPEM(data) {
-		return nil, fmt.Errorf("%s 中没有有效的 CA 证书", caFile)
+		return nil, i18n.Errorf("pair.no_ca_in_file", caFile)
 	}
 	cfg.RootCAs = roots
 	return cfg, nil
@@ -121,14 +121,14 @@ func issue(ctx context.Context, client *http.Client, server *url.URL, endpoint s
 		if errors.As(err, &transportErr) {
 			err = transportErr.Err
 		}
-		return result, fmt.Errorf("无法连接中继：%w", err)
+		return result, i18n.Errorf("pair.relay_unreachable", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return result, readRelayError(resp)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&result); err != nil {
-		return result, fmt.Errorf("中继返回无效的证书响应")
+		return result, errors.New(i18n.T("pair.bad_cert_response"))
 	}
 	return result, nil
 }
@@ -140,10 +140,10 @@ func makeCSR(key *ecdsa.PrivateKey, connectID string) ([]byte, error) {
 func verifyIssued(id *identity) error {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(id.state.CACertificate)) {
-		return errors.New("中继返回无效的 CA 证书")
+		return errors.New(i18n.T("pair.bad_ca"))
 	}
 	if _, err := proto.VerifyTunnelCert(id.cert.Leaf, roots, id.cert.Leaf.DNSNames[0][len(id.state.ConnectID)+1:], time.Now()); err != nil {
-		return fmt.Errorf("中继返回无效的客户端证书：%w", err)
+		return i18n.Errorf("pair.bad_client_cert", err)
 	}
 	_, err := id.cert.Leaf.Verify(x509.VerifyOptions{
 		Roots:     roots,
@@ -151,7 +151,7 @@ func verifyIssued(id *identity) error {
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})
 	if err != nil {
-		return fmt.Errorf("中继返回无效的连接器证书：%w", err)
+		return i18n.Errorf("pair.bad_conn_cert", err)
 	}
 	return nil
 }
@@ -180,7 +180,7 @@ func pair(ctx context.Context, client *http.Client, server *url.URL, upstream, d
 		var rejected *relayError
 		if errors.As(err, &rejected) && rejected.status == http.StatusUnauthorized &&
 			(rejected.code == proto.ErrPairingInvalid || rejected.code == proto.ErrPairingExpired) {
-			return nil, fmt.Errorf("配对被拒绝 (%s)，请让管理端生成新的连接命令", rejected.code)
+			return nil, i18n.Errorf("pair.rejected", rejected.code)
 		}
 		return nil, classifyIssue(err)
 	}
@@ -243,7 +243,7 @@ func unpair(ctx context.Context, client *http.Client, server *url.URL, id *ident
 		if errors.As(err, &transportErr) {
 			err = transportErr.Err
 		}
-		return false, fmt.Errorf("无法连接中继：%w", err)
+		return false, i18n.Errorf("pair.relay_unreachable", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK {

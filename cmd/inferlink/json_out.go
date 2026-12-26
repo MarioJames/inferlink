@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/MarioJames/inferlink/internal/connector"
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -29,15 +30,15 @@ const (
 )
 
 const (
-	hintInvalidArgs     = "运行 inferlink <子命令> --help 查看用法"
-	hintNotFound        = "先运行 inferlink connect 完成配对，或用 inferlink list 查看已有实例"
-	hintAlreadyRunning  = "可先运行 inferlink stop <实例>，或使用 inferlink restart"
-	hintPairingRejected = "请让管理端重新生成连接命令"
-	hintUnpairFailed    = "证书可能已过期超过 30 天，可加 --local-only 仅清理本地状态"
-	hintRevoked         = "实例已被中继撤销，请让管理端重新生成连接命令"
-	hintCertInvalid     = "证书可能已过期或无效，请重新配对；自建中继可检查 --ca-file"
-	hintSystemdFailed   = "请检查 systemctl --user status 与日志后重试"
-	hintCommandFailed   = "可运行 inferlink doctor <实例> 排查"
+	hintInvalidArgs     = "运行 inferlink <子命令> --help 查看用法"                      // i18n:ignore JSON contract hint
+	hintNotFound        = "先运行 inferlink connect 完成配对，或用 inferlink list 查看已有实例" // i18n:ignore JSON contract hint
+	hintAlreadyRunning  = "可先运行 inferlink stop <实例>，或使用 inferlink restart"      // i18n:ignore JSON contract hint
+	hintPairingRejected = "请让管理端重新生成连接命令"                                       // i18n:ignore JSON contract hint
+	hintUnpairFailed    = "证书可能已过期超过 30 天，可加 --local-only 仅清理本地状态"              // i18n:ignore JSON contract hint
+	hintRevoked         = "实例已被中继撤销，请让管理端重新生成连接命令"                              // i18n:ignore JSON contract hint
+	hintCertInvalid     = "证书可能已过期或无效，请重新配对；自建中继可检查 --ca-file"                  // i18n:ignore JSON contract hint
+	hintSystemdFailed   = "请检查 systemctl --user status 与日志后重试"                  // i18n:ignore JSON contract hint
+	hintCommandFailed   = "可运行 inferlink doctor <实例> 排查"                        // i18n:ignore JSON contract hint
 )
 
 // CLIError is the structured error body used by both the unified envelope and
@@ -166,7 +167,7 @@ func invalidArgsError(message string) error {
 // message while leaving other resolver errors for the general classifier.
 func targetResolveError(err error) error {
 	if errors.Is(err, os.ErrNotExist) {
-		return newCLIError(codeNotFound, "尚未配对任何实例，请先运行 inferlink connect", hintNotFound)
+		return newCLIError(codeNotFound, i18n.T("cli.not_paired_connect"), hintNotFound)
 	}
 	return err
 }
@@ -224,14 +225,14 @@ func classifyCLIError(err error) *CLIError {
 	case errors.Is(err, connector.ErrUnpairFailed):
 		result.Code, result.Hint = codeUnpairFailed, hintUnpairFailed
 	case errors.Is(err, os.ErrNotExist),
-		strings.Contains(msg, "尚未配对"),
-		strings.Contains(msg, "未找到实例"):
+		strings.Contains(msg, "尚未配对"),  // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "未找到实例"): // i18n:ignore matches the fixed JSON-mode text
 		result.Code, result.Hint = codeNotFound, hintNotFound
 	case errors.Is(err, connector.ErrAlreadyRunning),
-		strings.Contains(msg, "已在运行中"),
-		strings.Contains(msg, "已被另一个连接器进程占用"):
+		strings.Contains(msg, "已在运行中"),        // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "已被另一个连接器进程占用"): // i18n:ignore matches the fixed JSON-mode text
 		result.Code, result.Hint = codeAlreadyRunning, hintAlreadyRunning
-	case strings.Contains(msg, "配对被拒绝"),
+	case strings.Contains(msg, "配对被拒绝"), // i18n:ignore matches the fixed JSON-mode text
 		strings.Contains(msg, proto.ErrPairingInvalid),
 		strings.Contains(msg, proto.ErrPairingExpired):
 		result.Code, result.Hint = codePairingRejected, hintPairingRejected
@@ -239,17 +240,17 @@ func classifyCLIError(err error) *CLIError {
 		strings.Contains(msg, proto.ErrTunnelNotFound):
 		result.Code, result.Hint = codeRevoked, hintRevoked
 	case strings.Contains(msg, proto.ErrCertInvalid),
-		strings.Contains(msg, "证书"):
+		strings.Contains(msg, "证书"): // i18n:ignore matches the fixed JSON-mode text
 		result.Code, result.Hint = codeCertInvalid, hintCertInvalid
 	case strings.Contains(msg, "systemctl"),
 		strings.Contains(msg, "systemd"):
 		result.Code, result.Hint = codeSystemdFailed, hintSystemdFailed
-	case strings.Contains(msg, "需要有效的 HTTP 或 HTTPS URL"),
-		strings.Contains(msg, "不能同时"),
-		strings.Contains(msg, "已配对到"),
-		strings.Contains(msg, "请指定实例名称"),
-		strings.Contains(msg, "会话数和并发数必须大于零"),
-		strings.Contains(msg, "--name") && strings.Contains(msg, "无效"):
+	case strings.Contains(msg, "需要有效的 HTTP 或 HTTPS URL"), // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "不能同时"),                                  // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "已配对到"),                                  // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "请指定实例名称"),                               // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "会话数和并发数必须大于零"),                          // i18n:ignore matches the fixed JSON-mode text
+		strings.Contains(msg, "--name") && strings.Contains(msg, "无效"): // i18n:ignore matches the fixed JSON-mode text
 		result.Code, result.Hint = codeInvalidArgs, hintInvalidArgs
 	default:
 		result.Code, result.Hint = codeCommandFailed, hintCommandFailed

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 const (
@@ -60,7 +62,7 @@ func ProbeUpstreamDetailed(ctx context.Context, transport *http.Transport, upstr
 	if upstream == nil || upstream.Hostname() == "" ||
 		(upstream.Scheme != "http" && upstream.Scheme != "https") {
 		p.State, p.Reason = "error", "invalid_url"
-		p.Detail = "上游 URL 无效（无法发起探测）"
+		p.Detail = i18n.T("probe.bad_url")
 		return p
 	}
 	if transport == nil {
@@ -80,7 +82,7 @@ func ProbeUpstreamDetailed(ctx context.Context, transport *http.Transport, upstr
 		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target.String(), nil)
 		if err != nil {
 			p.State, p.Reason = "error", "invalid_url"
-			p.Detail = fmt.Sprintf("%s：无法创建探测请求", display.String())
+			p.Detail = i18n.T("probe.no_request", display.String())
 			return p
 		}
 		resp, err := transport.RoundTrip(req)
@@ -108,11 +110,11 @@ func ProbeUpstreamDetailed(ctx context.Context, transport *http.Transport, upstr
 		case http.StatusBadGateway, http.StatusServiceUnavailable:
 			p.State = "starting"
 			p.Reason = fmt.Sprintf("http_%d", resp.StatusCode)
-			p.Detail = fmt.Sprintf("%s 返回 HTTP %d（推理服务可能正在启动或加载模型）", host, resp.StatusCode)
+			p.Detail = i18n.T("probe.starting", host, resp.StatusCode)
 		case http.StatusUnauthorized, http.StatusForbidden:
 			p.State = "auth_required"
 			p.Reason = fmt.Sprintf("http_%d", resp.StatusCode)
-			p.Detail = fmt.Sprintf("%s 服务在线，但探活需要上游 API Key（HTTP %d）", host, resp.StatusCode)
+			p.Detail = i18n.T("probe.auth_required", host, resp.StatusCode)
 		default:
 			p.State, p.Reason = "error", "http_status"
 			p.Detail = fmt.Sprintf("%s：GET %s %d", display.String(), path, resp.StatusCode)
@@ -140,10 +142,10 @@ func classifyProbeError(p *UpstreamProbe, display url.URL, err error) {
 	switch {
 	case refused:
 		p.State, p.Reason = "unreachable", "connection_refused"
-		p.Detail = fmt.Sprintf("%s 端口无监听（推理服务未启动或已退出）", host)
+		p.Detail = i18n.T("probe.refused", host)
 	case timedOut:
 		p.State, p.Reason = "starting", "timeout"
-		p.Detail = fmt.Sprintf("%s 请求超时（推理服务可能正在加载模型或过载）", host)
+		p.Detail = i18n.T("probe.timeout", host)
 	default:
 		p.State, p.Reason = "unreachable", "network_error"
 		p.Detail = fmt.Sprintf("%s：%s", display.String(), err)
@@ -185,7 +187,7 @@ func applyReadyPayload(p *UpstreamProbe, display, path string, body io.Reader) {
 
 	p.Detail = fmt.Sprintf("%s  GET %s %d", display, path, p.Status)
 	if haveList {
-		p.Detail += fmt.Sprintf("（%d 个模型）", len(p.Models))
+		p.Detail += i18n.T("probe.models", len(p.Models))
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/MarioJames/inferlink/internal/i18n"
 	"github.com/MarioJames/inferlink/internal/proto"
 )
 
@@ -46,7 +47,7 @@ func Doctor(ctx context.Context, stateDir string, jsonOut bool, out io.Writer) e
 
 	state, err := readState(stateDir)
 	if err != nil {
-		add("state", "fail", fmt.Sprintf("读取 state.json 失败：%v", err))
+		add("state", "fail", i18n.T("doctor.read_state", err))
 		return emitDoctorReport(report, jsonOut, out)
 	}
 	report.ConnectID = state.ConnectID
@@ -54,39 +55,39 @@ func Doctor(ctx context.Context, stateDir string, jsonOut bool, out io.Writer) e
 
 	key, err := readKey(stateDir)
 	if err != nil {
-		add("state", "fail", fmt.Sprintf("读取 key.pem 失败：%v", err))
+		add("state", "fail", i18n.T("doctor.read_key", err))
 		return emitDoctorReport(report, jsonOut, out)
 	}
 	id, err := makeIdentity(state, key)
 	if err != nil {
-		add("state", "fail", fmt.Sprintf("身份校验失败：%v", err))
+		add("state", "fail", i18n.T("doctor.identity", err))
 		return emitDoctorReport(report, jsonOut, out)
 	}
 	if err := verifyIssued(id); err != nil {
-		add("cert", "fail", fmt.Sprintf("证书校验失败：%v", err))
+		add("cert", "fail", i18n.T("doctor.cert_invalid", err))
 	} else {
 		remaining := time.Until(id.cert.Leaf.NotAfter)
 		days := int(remaining.Hours() / 24)
 		switch {
 		case remaining <= 0:
-			add("cert", "fail", fmt.Sprintf("证书已于 %s 过期", id.cert.Leaf.NotAfter.Local().Format(time.RFC3339)))
+			add("cert", "fail", i18n.T("doctor.cert_expired", id.cert.Leaf.NotAfter.Local().Format(time.RFC3339)))
 		case remaining < proto.RenewBefore:
-			add("cert", "warn", fmt.Sprintf("证书剩余 %d 天，启动时将自动续期", days))
+			add("cert", "warn", i18n.T("doctor.cert_renew", days))
 		default:
-			add("cert", "ok", fmt.Sprintf("证书有效（剩余 %d 天，到期 %s）", days, id.cert.Leaf.NotAfter.Local().Format("2006-01-02")))
+			add("cert", "ok", i18n.T("doctor.cert_ok", days, id.cert.Leaf.NotAfter.Local().Format("2006-01-02")))
 		}
 	}
-	add("state", "ok", fmt.Sprintf("身份与指纹一致（%s）", state.Fingerprint))
+	add("state", "ok", i18n.T("doctor.identity_ok", state.Fingerprint))
 
 	info, _ := Inspect(ctx, stateDir, false)
 	if info.Running {
 		if info.SessionsReady > 0 {
-			add("process", "ok", fmt.Sprintf("运行中（pid=%d，模式=%s，会话 %d/%d）", info.PID, info.Mode, info.SessionsReady, info.SessionsTarget))
+			add("process", "ok", i18n.T("doctor.running", info.PID, info.Mode, info.SessionsReady, info.SessionsTarget))
 		} else {
-			add("process", "warn", fmt.Sprintf("进程运行中但尚无就绪会话（pid=%d，最近错误=%s）", info.PID, info.LastError))
+			add("process", "warn", i18n.T("doctor.no_sessions", info.PID, info.LastError))
 		}
 	} else {
-		add("process", "warn", "当前未运行")
+		add("process", "warn", i18n.T("doctor.not_running"))
 	}
 
 	opts := Defaults()
@@ -94,22 +95,22 @@ func Doctor(ctx context.Context, stateDir string, jsonOut bool, out io.Writer) e
 
 	relayOK, skew := probeRelayHealth(ctx, state.Server, opts.CAFile)
 	if !relayOK {
-		add("relay", "fail", fmt.Sprintf("无法访问中继 %s%s", state.Server, proto.PathHealth))
+		add("relay", "fail", i18n.T("doctor.relay_down", state.Server, proto.PathHealth))
 	} else if skew != nil {
 		absSkew := skew.Abs()
 		if absSkew > proto.MaxClockSkew {
-			add("relay", "fail", fmt.Sprintf("中继可达，但本地时钟偏差 %s（超过 ±%s 限制）", absSkew.Round(time.Second), proto.MaxClockSkew))
+			add("relay", "fail", i18n.T("doctor.clock_skew", absSkew.Round(time.Second), proto.MaxClockSkew))
 		} else {
-			add("relay", "ok", fmt.Sprintf("中继可达（时钟偏差 %s）", absSkew.Round(time.Millisecond)))
+			add("relay", "ok", i18n.T("doctor.relay_ok_skew", absSkew.Round(time.Millisecond)))
 		}
 	} else {
-		add("relay", "ok", fmt.Sprintf("中继 %s 可达", state.Server))
+		add("relay", "ok", i18n.T("doctor.relay_ok", state.Server))
 	}
 
 	if u, err := parseURL(state.Upstream, "--upstream"); err != nil {
 		add("upstream", "fail", err.Error())
 	} else if tlsCfg, err := clientTLS(opts.UpstreamCAFile, false); err != nil {
-		add("upstream", "fail", fmt.Sprintf("上游 CA 配置无效：%v", err))
+		add("upstream", "fail", i18n.T("doctor.upstream_ca", err))
 	} else {
 		tr := &http.Transport{Proxy: nil, DisableCompression: true, TLSClientConfig: tlsCfg}
 		defer tr.CloseIdleConnections()
@@ -152,7 +153,7 @@ func emitDoctorReport(report DoctorReport, jsonOut bool, out io.Writer) error {
 		}
 	}
 	if !report.OK {
-		return errors.New("诊断发现异常项")
+		return errors.New(i18n.T("doctor.found_issues"))
 	}
 	return nil
 }

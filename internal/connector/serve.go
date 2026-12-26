@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+
+	"github.com/MarioJames/inferlink/internal/i18n"
 )
 
 type tunnelListener struct {
@@ -66,7 +68,7 @@ type sanitizedConnectorLogWriter struct {
 
 func (w sanitizedConnectorLogWriter) Write(p []byte) (int, error) {
 	// Never echo raw net/http error text that might include request lines or headers.
-	w.logger.Warn("隧道 HTTP 服务事件")
+	w.logger.Warn(i18n.T("conn.http_event"))
 	return len(p), nil
 }
 
@@ -76,7 +78,7 @@ func (c *connector) serve(parent context.Context) error {
 
 	ctrl, err := startControlServer(c.options.StateDir, c.runtimeInfo, stop)
 	if err != nil {
-		c.log.Warn("本地控制接口启动失败", "error", err)
+		c.log.Warn(i18n.T("conn.control_failed"), "error", err)
 	}
 	defer ctrl.Close()
 
@@ -143,7 +145,7 @@ func (c *connector) checkRenewal(ctx context.Context) error {
 				if ExitCode(err) == 1 {
 					return err
 				}
-				c.log.Warn("证书续期失败", "error", err)
+				c.log.Warn(i18n.T("conn.renew_failed"), "error", err)
 			}
 		}
 	}

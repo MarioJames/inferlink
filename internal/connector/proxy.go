@@ -30,7 +30,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := p.connector.current.Load()
 	ticket, err := proto.VerifyTicket(r.Header.Get(proto.HeaderTicket), id.ticketKey, id.state.TenantID, id.state.ConnectID, time.Now())
 	if err != nil {
-		proto.WriteError(w, http.StatusUnauthorized, proto.ErrTicketInvalid, "票据无效")
+		proto.WriteError(w, http.StatusUnauthorized, proto.ErrTicketInvalid, "票据无效") // i18n:ignore wire message for API callers
 		return
 	}
 	switch r.URL.Path {
@@ -52,18 +52,18 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !strings.HasPrefix(r.URL.Path, "/") {
-		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "请求路径无效")
+		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "请求路径无效") // i18n:ignore wire message for API callers
 		return
 	}
 	target := appendPath(p.connector.upstream, r.URL.Path, r.URL.EscapedPath())
 	if !p.connector.options.AllowManagementPaths && (blockedPath(r.URL.Path) || blockedPath(target.Path)) {
-		proto.WriteError(w, http.StatusForbidden, proto.ErrPathBlocked, "禁止访问上游管理路径")
+		proto.WriteError(w, http.StatusForbidden, proto.ErrPathBlocked, "禁止访问上游管理路径") // i18n:ignore wire message for API callers
 		return
 	}
 	if !p.acquire(r.Context()) {
 		if r.Context().Err() == nil {
 			w.Header().Set("Retry-After", "5")
-			proto.WriteError(w, http.StatusTooManyRequests, proto.ErrBusy, "上游并发已满")
+			proto.WriteError(w, http.StatusTooManyRequests, proto.ErrBusy, "上游并发已满") // i18n:ignore wire message for API callers
 		}
 		return
 	}
@@ -73,7 +73,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if entry == nil {
 		cancel()
 		<-p.gate
-		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "请求 ID 已在使用")
+		proto.WriteError(w, http.StatusBadRequest, proto.ErrBadRequest, "请求 ID 已在使用") // i18n:ignore wire message for API callers
 		return
 	}
 	defer p.responses.detach(entry)
@@ -104,7 +104,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.responses.discard(entry.entry)
 		p.responses.active.Done()
 		<-p.gate
-		proto.WriteError(w, http.StatusBadGateway, proto.ErrUpstreamUnreachable, "无法读取上游响应")
+		proto.WriteError(w, http.StatusBadGateway, proto.ErrUpstreamUnreachable, "无法读取上游响应") // i18n:ignore wire message for API callers
 		return
 	}
 	// The producer owns the concurrency slot for the entire upstream request.
@@ -162,7 +162,7 @@ func (p *proxy) resume(w http.ResponseWriter, r *http.Request, rid string) {
 		entry = p.responses.attach(rid, offset)
 	}
 	if entry == nil {
-		proto.WriteError(w, http.StatusGone, proto.ErrResumeUnavailable, "响应无法续传")
+		proto.WriteError(w, http.StatusGone, proto.ErrResumeUnavailable, "响应无法续传") // i18n:ignore wire message for API callers
 		return
 	}
 	defer p.responses.detach(entry)
@@ -196,7 +196,7 @@ func writeResponse(w http.ResponseWriter, r *http.Request, status int, store *re
 
 func methodNotAllowed(w http.ResponseWriter, method string) {
 	w.Header().Set("Allow", method)
-	proto.WriteError(w, http.StatusMethodNotAllowed, proto.ErrBadRequest, "请求方法无效")
+	proto.WriteError(w, http.StatusMethodNotAllowed, proto.ErrBadRequest, "请求方法无效") // i18n:ignore wire message for API callers
 }
 
 func blockedPath(raw string) bool {
