@@ -44,7 +44,7 @@ var catalog = map[string]msg{
   inferlink version
 
 別名：ls -> list，rm -> remove
-輸入 inferlink <子命令> --help 查看詳細選項。
+輸入 inferlink <子指令> --help 查看詳細選項。
 `,
 		`inferlink private inference connector
 
@@ -100,7 +100,7 @@ Run inferlink <subcommand> --help for detailed options.
 	"cli.bad_byte_size":    {"请输入非负字节数，可带 KiB、MiB 或 GiB 后缀", "請輸入非負位元組數，可加 KiB、MiB 或 GiB 後綴", "Enter a non-negative number of bytes, optionally ending in KiB, MiB or GiB"},
 
 	// Command-level errors.
-	"cli.unknown_subcommand":    {"未知子命令 %q", "未知子命令 %q", "Unknown subcommand %q"},
+	"cli.unknown_subcommand":    {"未知子命令 %q", "未知子指令 %q", "Unknown subcommand %q"},
 	"cli.no_default_root":       {"无法确定默认状态目录", "無法確定預設狀態目錄", "Could not determine the default state directory"},
 	"cli.no_default_root_err":   {"无法确定默认状态目录：%s", "無法確定預設狀態目錄：%s", "Could not determine the default state directory: %s"},
 	"cli.empty_state_root":      {"--state-root 不能为空", "--state-root 不能為空", "--state-root cannot be empty"},
