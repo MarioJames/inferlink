@@ -1,7 +1,6 @@
 package i18n_test
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,13 +26,12 @@ func TestNoHardcodedChineseInCLI(t *testing.T) {
 			if strings.HasSuffix(file, "_test.go") {
 				continue
 			}
-			f, err := os.Open(file)
+			data, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatal(err)
 			}
-			scanner := bufio.NewScanner(f)
-			for line := 1; scanner.Scan(); line++ {
-				text := scanner.Text()
+			for i, text := range strings.Split(string(data), "\n") {
+				line := i + 1
 				if strings.Contains(text, "i18n:ignore") {
 					continue
 				}
@@ -42,7 +40,6 @@ func TestNoHardcodedChineseInCLI(t *testing.T) {
 						filepath.ToSlash(file), line, strings.TrimSpace(text))
 				}
 			}
-			f.Close()
 		}
 	}
 }
